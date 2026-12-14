@@ -8,7 +8,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
-import { getApiUrl } from '@/lib/utils';
+import { authFetch, getApiUrl } from '@/lib/apiAuth';
 
 const Pricing = () => {
   const { user, profile, loading: authLoading } = useAuth();
@@ -51,32 +51,90 @@ const Pricing = () => {
     bankName: 'Moniepoint MCB',
     accountNumber: '9032517376',
     accountName: 'Olamide Olanrewaju Abdulmuiz',
+    earlyBirdEnabled: true,
+    earlyBirdPrice: 500,
+    earlyBirdLimit: 20,
+    earlyBirdLabel: 'First 20 Scholars Launch Promo',
+    paidUsersCount: 0,
+    earlyBirdActive: true,
+    slotsRemaining: 20,
+    effectivePrice: 500,
   });
 
-  // Load live pricing from admin_settings and subscribe to real-time changes
+  // Load live pricing + First-N early-bird slot status and subscribe to real-time changes
   useEffect(() => {
     const fetchPricingConfig = async () => {
+      let appliedFromServer = false;
       try {
-        const { data } = await supabase
-          .from('admin_settings')
-          .select('setting_value')
-          .eq('setting_key', 'platform_pricing')
-          .maybeSingle();
+        const res = await fetch(getApiUrl('/api/pricing/status'));
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.success && json.pricing) {
+            appliedFromServer = true;
+            setDynamicPricing((prev) => ({
+              ...prev,
+              ...json.pricing,
+              price: Number(json.pricing.price ?? prev.price),
+              earlyBirdPrice: Number(json.pricing.earlyBirdPrice ?? prev.earlyBirdPrice),
+              earlyBirdLimit: Number(json.pricing.earlyBirdLimit ?? prev.earlyBirdLimit),
+              paidUsersCount: Number(json.pricing.paidUsersCount ?? 0),
+              earlyBirdActive: Boolean(json.pricing.earlyBirdActive),
+              slotsRemaining: Number(json.pricing.slotsRemaining ?? 0),
+              effectivePrice: Number(json.pricing.effectivePrice ?? prev.price),
+            }));
+          }
+        }
+      } catch (err) {
+        console.warn('Pricing status API notice, using Supabase fallback:', err);
+      }
 
-        if (data?.setting_value) {
-          const parsed = typeof data.setting_value === 'string' ? JSON.parse(data.setting_value) : data.setting_value;
-          setDynamicPricing(prev => ({
+      if (!appliedFromServer) {
+        try {
+          const [{ data }, { count: paidCount }] = await Promise.all([
+            supabase
+              .from('admin_settings')
+              .select('setting_value')
+              .eq('setting_key', 'platform_pricing')
+              .maybeSingle(),
+            supabase
+              .from('profiles')
+              .select('id', { count: 'exact', head: true })
+              .eq('has_paid', true)
+              .neq('role', 'admin'),
+          ]);
+
+          const parsed = data?.setting_value
+            ? (typeof data.setting_value === 'string' ? JSON.parse(data.setting_value) : data.setting_value)
+            : {};
+
+          const regularPrice = Number(parsed.price) || 3000;
+          const earlyBirdEnabled = parsed.earlyBirdEnabled !== undefined ? Boolean(parsed.earlyBirdEnabled) : true;
+          const earlyBirdPrice = Number(parsed.earlyBirdPrice ?? 500);
+          const earlyBirdLimit = Math.max(1, Number(parsed.earlyBirdLimit ?? 20));
+          const countVal = Number(paidCount || 0);
+          const earlyBirdActive = earlyBirdEnabled && countVal < earlyBirdLimit;
+          const slotsRemaining = earlyBirdEnabled ? Math.max(0, earlyBirdLimit - countVal) : 0;
+
+          setDynamicPricing((prev) => ({
             ...prev,
             ...parsed,
-            price: Number(parsed.price) || prev.price,
+            price: regularPrice,
+            earlyBirdEnabled,
+            earlyBirdPrice,
+            earlyBirdLimit,
+            earlyBirdLabel: parsed.earlyBirdLabel || prev.earlyBirdLabel,
+            paidUsersCount: countVal,
+            earlyBirdActive,
+            slotsRemaining,
+            effectivePrice: earlyBirdActive ? earlyBirdPrice : regularPrice,
             bankName: parsed.bankName || prev.bankName,
             accountNumber: parsed.accountNumber || prev.accountNumber,
             accountName: parsed.accountName || prev.accountName,
-            badge: parsed.badge || `₦${(Number(parsed.price) || 3000).toLocaleString()} One-Time Lifetime Fee`
+            badge: parsed.badge || `₦${regularPrice.toLocaleString()} One-Time Lifetime Fee`
           }));
+        } catch (err) {
+          console.warn('Could not fetch platform pricing, using defaults:', err);
         }
-      } catch (err) {
-        console.warn('Could not fetch platform pricing, using defaults:', err);
       }
     };
 
@@ -111,7 +169,7 @@ const Pricing = () => {
   } | null>(null);
   const [claimingScholarship, setClaimingScholarship] = useState(false);
 
-  const basePrice = dynamicPricing.price;
+  const basePrice = dynamicPricing.earlyBirdActive ? dynamicPricing.earlyBirdPrice : dynamicPricing.price;
   const currentPrice = appliedPromo ? appliedPromo.finalPrice : basePrice;
 
   const handleApplyPromo = async () => {
@@ -195,51 +253,18 @@ const Pricing = () => {
 
     setClaimingScholarship(true);
     try {
-      // 1. Activate lifetime subscription
-      try {
-        await supabase.from('subscriptions').upsert({
-          user_id: user.id,
-          plan: 'lifetime',
-          status: 'active',
-          started_at: new Date().toISOString(),
-          expires_at: new Date(Date.now() + 3650 * 86400000).toISOString()
-        }, { onConflict: 'user_id' });
-      } catch {
-        try {
-          await supabase.from('subscriptions').upsert({
-            user_id: user.id,
-            plan_id: 'lifetime',
-            status: 'active',
-            start_date: new Date().toISOString(),
-          });
-        } catch {}
-      }
-
-      // 2. Activate profile has_paid
-      const { error: profErr } = await supabase
-        .from('profiles')
-        .update({ has_paid: true })
-        .eq('id', user.id);
-
-      if (profErr) throw profErr;
-
-      // 3. Increment code usage
-      if (appliedPromo?.code) {
-        try {
-          const { data: cData } = await supabase
-            .from('discount_codes')
-            .select('current_uses')
-            .eq('code', appliedPromo.code)
-            .maybeSingle();
-          if (cData) {
-            await supabase
-              .from('discount_codes')
-              .update({ current_uses: (cData.current_uses || 0) + 1 })
-              .eq('code', appliedPromo.code);
-          }
-        } catch (cErr) {
-          console.warn('Increment code count error:', cErr);
-        }
+      const res = await authFetch('/api/scholarships/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          email: user.email,
+          promoCode: appliedPromo?.code
+        })
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Could not verify scholarship code on server.');
       }
 
       toast.success('Congratulations! Your 100% Scholarship access is activated.');
@@ -358,9 +383,9 @@ const Pricing = () => {
         console.warn('[manual_payments exception]:', dbEx);
       }
 
-      // ── 7. Submit to backend API endpoint (Guaranteed persistence + Email notifications) ──
+      // ── 7. Submit to authenticated backend API endpoint (Guaranteed persistence + Email notifications) ──
       try {
-        await fetch(getApiUrl('/api/manual-payments/submit'), {
+        await authFetch('/api/manual-payments/submit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -370,8 +395,12 @@ const Pricing = () => {
             amount: currentPrice,
             proofUrl: receiptUrl,
             planId: selectedPlan,
-            promoCode: appliedPromo?.code || null,
-            notes: appliedPromo ? `Promo: ${appliedPromo.code} (Base: ₦${basePrice}, Paid: ₦${currentPrice})` : 'Direct bank transfer upload'
+            promoCode: appliedPromo?.code || (dynamicPricing.earlyBirdActive ? 'EARLYBIRD_FIRST_20' : null),
+            notes: appliedPromo
+              ? `Promo: ${appliedPromo.code} (Base: ₦${basePrice}, Paid: ₦${currentPrice})`
+              : dynamicPricing.earlyBirdActive
+              ? `${dynamicPricing.earlyBirdLabel} (Slot ${dynamicPricing.paidUsersCount + 1}/${dynamicPricing.earlyBirdLimit})`
+              : 'Direct bank transfer upload'
           }),
         });
       } catch (apiErr) {
@@ -478,13 +507,43 @@ const Pricing = () => {
               <CardDescription className="text-base mt-2">{dynamicPricing.planDescription}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {dynamicPricing.earlyBirdActive && !appliedPromo?.isFullScholarship && (
+                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-left">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" /> {dynamicPricing.earlyBirdLabel}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-emerald-400">
+                      {dynamicPricing.slotsRemaining} / {dynamicPricing.earlyBirdLimit} slots left
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-emerald-950/60 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-500"
+                      style={{ width: `${Math.min(100, Math.round((dynamicPricing.paidUsersCount / Math.max(1, dynamicPricing.earlyBirdLimit)) * 100))}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    First {dynamicPricing.earlyBirdLimit} scholars unlock lifetime UTME prep for just <strong>₦{dynamicPricing.earlyBirdPrice.toLocaleString()}</strong> instead of ₦{dynamicPricing.price.toLocaleString()}.
+                  </p>
+                </div>
+              )}
+
               <div className="p-6 border-2 border-primary bg-primary/5 rounded-2xl text-center space-y-2">
-                <div className="inline-block px-3 py-1 rounded-full text-xs font-bold bg-primary text-primary-foreground mb-2">
-                  {appliedPromo?.isFullScholarship ? '100% Scholarship Granted' : appliedPromo ? `Discounted: ₦${currentPrice.toLocaleString()}` : dynamicPricing.badge}
+                <div className="inline-block px-3 py-1 rounded-md text-xs font-bold bg-primary text-primary-foreground mb-2">
+                  {appliedPromo?.isFullScholarship
+                    ? '100% Scholarship Granted'
+                    : appliedPromo
+                    ? `Discounted: ₦${currentPrice.toLocaleString()}`
+                    : dynamicPricing.earlyBirdActive
+                    ? `Early-Bird Offer · ${dynamicPricing.slotsRemaining} Slots Left`
+                    : dynamicPricing.badge}
                 </div>
                 <div className="flex items-center justify-center gap-3">
-                  {appliedPromo && appliedPromo.discountAmount > 0 && (
-                    <span className="text-2xl line-through text-muted-foreground font-bold">₦{basePrice.toLocaleString()}</span>
+                  {((appliedPromo && appliedPromo.discountAmount > 0) || dynamicPricing.earlyBirdActive) && (
+                    <span className="text-2xl line-through text-muted-foreground font-bold">
+                      ₦{(appliedPromo ? basePrice : dynamicPricing.price).toLocaleString()}
+                    </span>
                   )}
                   <div className="text-4xl font-extrabold font-display text-primary">
                     {appliedPromo?.isFullScholarship ? 'FREE (₦0)' : `₦${currentPrice.toLocaleString()}`}

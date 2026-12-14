@@ -230,6 +230,7 @@ export const ApiKeyManager = {
   getGroqApiKey,
   setGroqApiKey,
   removeGroqApiKey,
+  clearGroqApiKey: removeGroqApiKey,
   hasGroqApiKey,
   getCachedGroqApiKey,
 

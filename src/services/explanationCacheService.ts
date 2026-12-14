@@ -172,8 +172,7 @@ STRICT GUIDELINES:
           .from('questions')
           .update({ explanation: finalExplanation })
           .eq('id', questionId)
-          .then(() => {})
-          .catch(() => {});
+          .then(() => {}, () => {});
       }
 
       return finalExplanation;

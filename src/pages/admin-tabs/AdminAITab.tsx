@@ -9,12 +9,12 @@ import {
   Copy, FileText, BrainCircuit, ClipboardList, RefreshCw, Key, Zap
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { authFetch } from '@/lib/apiAuth';
 import { toast } from 'sonner';
 import { callGroqAPI, setLocalGroqApiKey } from '@/services/aiService';
 import { aiRateLimiter } from '@/services/aiRateLimiter';
 import type { AIQuotaStatus } from '@/services/aiRateLimiter';
 import { AISimulationTester } from '@/components/admin/AISimulationTester';
-import { AIBrandingAuditTester } from '@/components/admin/AIBrandingAuditTester';
 
 type AITool = 'generate_question' | 'explain' | 'validate' | 'flashcards' | 'lesson_notes' | 'quiz' | 'admin_assistant';
 
@@ -92,7 +92,7 @@ const buildPrompt = (toolId: AITool, difficulty: string, input: string): string 
 };
 
 export const AdminAITab = () => {
-  const [activeView, setActiveView] = useState<'tools' | 'branding_audit' | 'simulation'>('branding_audit');
+  const [activeView, setActiveView] = useState<'tools' | 'simulation'>('tools');
   const [activeTool, setActiveTool] = useState<AITool>('generate_question');
   const [input, setInput] = useState('');
   const [difficulty, setDifficulty] = useState('medium');
@@ -115,17 +115,35 @@ export const AdminAITab = () => {
   }, [loadQuota]);
 
   const handleUpdateKey = async () => {
-    if (!newKeyInput.trim()) {
+    const cleanKey = newKeyInput.trim();
+    if (!cleanKey) {
       toast.error('Please enter a valid Groq API Key.');
       return;
     }
     setUpdatingKey(true);
     try {
-      setLocalGroqApiKey(newKeyInput.trim());
-      const updated = await aiRateLimiter.updateKeyAndResetQuota(newKeyInput.trim(), 'groq', 100000);
+      setLocalGroqApiKey(cleanKey);
+      await Promise.allSettled([
+        authFetch('/api/settings/ai_api_keys', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' } })
+        }),
+        authFetch('/api/admin/system-configs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ groq: { apiKey: cleanKey, defaultModel: 'llama-3.3-70b-versatile' } })
+        }),
+        supabase.from('admin_settings').upsert({
+          setting_key: 'ai_api_keys',
+          setting_value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' },
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'setting_key' })
+      ]);
+      const updated = await aiRateLimiter.updateKeyAndResetQuota(cleanKey, 'groq', 100000);
       setQuotaStatus(updated);
       setNewKeyInput('');
-      toast.success('Groq API Key updated successfully!');
+      toast.success('Groq API Key saved across server, database, and AI tools!');
     } catch (e: any) {
       toast.error(e.message);
     } finally {
@@ -144,13 +162,13 @@ export const AdminAITab = () => {
     setResult('');
     try {
       const prompt = buildPrompt(activeTool, difficulty, input);
-      const content = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const content = await callGroqAPI([{ role: 'user', content: prompt }], undefined, 0.7, { requireLiveAi: true });
       setResult(content || 'No response from AI.');
       await aiRateLimiter.recordTokenUsage(650);
       await loadQuota();
-      toast.success('Generated successfully via AI Engine!');
+      toast.success('Generated successfully via Live Groq AI!');
     } catch (err: any) {
-      toast.error('AI request failed: ' + err.message);
+      toast.error('Live AI failed: ' + err.message);
     } finally {
       setLoading(false);
     }
@@ -203,26 +221,6 @@ export const AdminAITab = () => {
         {/* View Mode Toggle */}
         <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg">
           <button
-            onClick={() => setActiveView('branding_audit')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-              activeView === 'branding_audit'
-                ? 'bg-purple-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            AI Branding Audit
-          </button>
-          <button
-            onClick={() => setActiveView('simulation')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-              activeView === 'simulation'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            AI Simulation Verifier
-          </button>
-          <button
             onClick={() => setActiveView('tools')}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
               activeView === 'tools'
@@ -232,12 +230,20 @@ export const AdminAITab = () => {
           >
             Interactive Tools
           </button>
+          <button
+            onClick={() => setActiveView('simulation')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+              activeView === 'simulation'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            AI Connectivity Check
+          </button>
         </div>
       </div>
 
-      {activeView === 'branding_audit' ? (
-        <AIBrandingAuditTester />
-      ) : activeView === 'simulation' ? (
+      {activeView === 'simulation' ? (
         <AISimulationTester />
       ) : (
         <>

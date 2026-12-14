@@ -2,71 +2,110 @@ import { useState, useEffect, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { Search, Download, Filter, RefreshCcw, AlertTriangle, Bug, Copy, Trash2, Database, Terminal } from 'lucide-react';
+import { RefreshCcw, AlertTriangle, Bug, Copy, Trash2, Database, Terminal } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { errorTracker, type SystemErrorLog } from '@/lib/diagnosticsTracker';
+import { getErrorDiagLogs, clearErrorDiagLogs } from '@/lib/errorDiagStorage';
 import { AdminActivityLog } from '@/components/AdminActivityLog';
 
 export const LogsTab = () => {
   const [activeTab, setActiveTab] = useState<'audit' | 'errors'>('errors');
-  
-  // Audit Logs State
-  const [logs, setLogs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState('all');
 
   // Error Diagnostics State
-  const [errorLogs, setErrorLogs] = useState<SystemErrorLog[]>([]);
+  const [liveErrorLogs, setLiveErrorLogs] = useState<SystemErrorLog[]>([]);
+  const [persistedErrorLogs, setPersistedErrorLogs] = useState<SystemErrorLog[]>([]);
+  const [loadingErrors, setLoadingErrors] = useState(false);
   const [errorSearch, setErrorSearch] = useState('');
   const [errorFilter, setErrorFilter] = useState('all');
 
   useEffect(() => {
     // Subscribe to local ErrorTracker updates
     const unsubscribe = errorTracker.subscribe((updated) => {
-      setErrorLogs([...updated]);
+      setLiveErrorLogs([...updated]);
     });
     return unsubscribe;
   }, []);
 
-  const fetchLogs = useCallback(async () => {
+  const fetchPersistedErrors = useCallback(async () => {
+    setLoadingErrors(true);
+    const merged: SystemErrorLog[] = [];
+
+    // 1. Load local error_diag network/render errors
     try {
-      setLoading(true);
-      let query = supabase
-        .from('activity_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100);
-
-      if (search) {
-        query = query.ilike('action', `%${search}%`);
+      const localDiags = getErrorDiagLogs();
+      for (const item of localDiags) {
+        merged.push({
+          id: `local_${item.id}`,
+          type: item.status >= 400 ? 'database_error' : 'runtime_error',
+          message: `[${item.method} ${item.status}] ${item.endpoint}: ${item.errorMessage}`,
+          stack: item.requestPayload ? JSON.stringify(item.requestPayload, null, 2) : undefined,
+          component: item.endpoint,
+          timestamp: item.timestamp,
+        });
       }
-
-      const { data, error } = await query;
-      if (!error && data) {
-        setLogs(data);
-      } else {
-        setLogs([]);
-      }
-    } catch (e) {
-      console.warn(e);
-      setLogs([]);
-    } finally {
-      setLoading(false);
+    } catch {
+      // Ignore storage read failure
     }
-  }, [search]);
+
+    // 2. Load Supabase platform_error_logs rows
+    try {
+      const { data, error } = await supabase
+        .from('platform_error_logs')
+        .select('id, error_type, error_message, error_context, created_at')
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          const rawType = String(row.error_type || 'runtime_error');
+          const mappedType: SystemErrorLog['type'] =
+            rawType === 'database_error' || rawType === 'ai_error' || rawType === 'unhandled_rejection'
+              ? rawType
+              : 'runtime_error';
+          merged.push({
+            id: `db_${row.id}`,
+            type: mappedType,
+            message: row.error_message || 'Recorded platform error',
+            stack: row.error_context?.stack || row.error_context?.component_stack,
+            component: row.error_context?.component || row.error_context?.url || rawType,
+            timestamp: row.created_at || new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Ignore if platform_error_logs table is unreachable
+    } finally {
+      setPersistedErrorLogs(merged);
+      setLoadingErrors(false);
+    }
+  }, []);
 
   useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
+    fetchPersistedErrors();
+  }, [fetchPersistedErrors]);
+
+  const handleClearErrors = () => {
+    errorTracker.clearLogs();
+    clearErrorDiagLogs();
+    setPersistedErrorLogs((prev) => prev.filter((item) => item.id.startsWith('db_')));
+    toast.success('Local error console cleared.');
+  };
 
   const copyTrace = (text: string) => {
     navigator.clipboard.writeText(text);
     toast.success('Error trace copied to clipboard!');
   };
 
-  const filteredErrors = errorLogs.filter(err => {
+  // Deduplicate by message + timestamp minute bucket and sort newest first
+  const combinedErrors = [...liveErrorLogs, ...persistedErrorLogs]
+    .filter((item, index, arr) => {
+      const key = `${item.message}::${String(item.timestamp || '').slice(0, 16)}`;
+      return arr.findIndex((other) => `${other.message}::${String(other.timestamp || '').slice(0, 16)}` === key) === index;
+    })
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const filteredErrors = combinedErrors.filter(err => {
     const matchesFilter = errorFilter === 'all' || err.type === errorFilter;
     const matchesSearch = !errorSearch || 
       err.message.toLowerCase().includes(errorSearch.toLowerCase()) || 
@@ -80,9 +119,9 @@ export const LogsTab = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold font-display text-slate-100 flex items-center gap-2">
-            <Terminal className="w-6 h-6 text-primary" /> Centralized Diagnostics & Telemetry
+            <Terminal className="w-6 h-6 text-primary" /> Centralized Diagnostics & Error Logs
           </h2>
-          <p className="text-slate-400 text-sm">Real-time error tracking and audit activity logging.</p>
+          <p className="text-slate-400 text-sm">Real-time error tracking, persisted error reports, and audit activity logging.</p>
         </div>
         
         <div className="flex gap-2">
@@ -91,7 +130,7 @@ export const LogsTab = () => {
             onClick={() => setActiveTab('errors')}
             className="gap-2 text-xs"
           >
-            <Bug className="w-4 h-4 text-red-400" /> Realtime Errors ({errorLogs.length})
+            <Bug className="w-4 h-4 text-red-400" /> Error Console ({combinedErrors.length})
           </Button>
           <Button 
             variant={activeTab === 'audit' ? 'default' : 'outline'} 
@@ -110,10 +149,10 @@ export const LogsTab = () => {
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
                   <CardTitle className="text-base flex items-center gap-2 text-red-400">
-                    <AlertTriangle className="w-5 h-5 text-red-400" /> Secret Live Code & Database Error Console
+                    <AlertTriangle className="w-5 h-5 text-red-400" /> Live & Persisted Error Console
                   </CardTitle>
                   <CardDescription className="text-slate-400">
-                    Catches runtime JavaScript errors, failed database queries, and AI exceptions automatically.
+                    Catches runtime JavaScript errors, failed database/API requests, and React boundary crashes automatically.
                   </CardDescription>
                 </div>
 
@@ -132,10 +171,13 @@ export const LogsTab = () => {
                     <option value="all">All Error Types</option>
                     <option value="runtime_error">Runtime Error</option>
                     <option value="unhandled_rejection">Unhandled Promise</option>
-                    <option value="database_error">Database Error</option>
+                    <option value="database_error">Database / API Error</option>
                     <option value="ai_error">AI Error</option>
                   </select>
-                  <Button variant="outline" size="icon" onClick={() => errorTracker.clearLogs()} title="Clear console errors">
+                  <Button variant="outline" size="icon" onClick={fetchPersistedErrors} disabled={loadingErrors} title="Refresh error logs">
+                    <RefreshCcw className={`w-4 h-4 text-slate-300 ${loadingErrors ? 'animate-spin' : ''}`} />
+                  </Button>
+                  <Button variant="outline" size="icon" onClick={handleClearErrors} title="Clear local console errors">
                     <Trash2 className="w-4 h-4 text-red-400" />
                   </Button>
                 </div>
@@ -163,7 +205,7 @@ export const LogsTab = () => {
                         {err.component && <span className="text-slate-400">[{err.component}]</span>}
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="text-slate-500">{new Date(err.timestamp).toLocaleTimeString()}</span>
+                        <span className="text-slate-500">{new Date(err.timestamp).toLocaleString()}</span>
                         <Button size="icon" variant="ghost" className="w-6 h-6" onClick={() => copyTrace(`${err.message}\n${err.stack || ''}`)}>
                           <Copy className="w-3.5 h-3.5 text-slate-400 hover:text-white" />
                         </Button>

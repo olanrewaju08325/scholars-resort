@@ -28,6 +28,7 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [groqKey, setGroqKey] = useState('');
+  const [defaultModel, setDefaultModel] = useState('llama-3.3-70b-versatile');
   const [showKey, setShowKey] = useState(false);
   const [testingGroq, setTestingGroq] = useState(false);
   const [groqStatus, setGroqStatus] = useState<{ ok?: boolean; msg?: string } | null>(null);
@@ -53,19 +54,27 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
   const fetchKeysAndUsage = useCallback(async () => {
     setLoading(true);
     try {
-      // 1. Fetch Keys from authoritative admin_settings table
-      let foundKey = '';
-      const { data: keyData } = await supabase
-        .from('admin_settings')
-        .select('setting_key, setting_value')
-        .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
+      const { fetchAllSystemConfigs, normalizeGroqModelClient } = await import('@/services/systemConfigService');
+      const unified = await fetchAllSystemConfigs();
+      if (unified.groq?.defaultModel) {
+        setDefaultModel(normalizeGroqModelClient(unified.groq.defaultModel));
+      }
 
-      if (keyData) {
-        for (const row of keyData) {
-          const k = row.setting_value?.groq || row.setting_value?.groq_key || row.setting_value?.groq_api_key || row.setting_value?.apiKey || row.setting_value?.groq?.apiKey;
-          if (typeof k === 'string' && k.trim().length > 10) {
-            foundKey = k.trim();
-            break;
+      // 1. Check authoritative server/DB config first
+      let foundKey = unified.groq?.apiKey ? unified.groq.apiKey.trim() : '';
+      if (!foundKey) {
+        const { data: keyData } = await supabase
+          .from('admin_settings')
+          .select('setting_key, setting_value')
+          .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
+
+        if (keyData) {
+          for (const row of keyData) {
+            const k = row.setting_value?.groq?.apiKey || row.setting_value?.groq || row.setting_value?.groq_key || row.setting_value?.groq_api_key || row.setting_value?.apiKey;
+            if (typeof k === 'string' && k.trim().length > 10) {
+              foundKey = k.trim();
+              break;
+            }
           }
         }
       }
@@ -102,10 +111,12 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
         }
       }
 
-      // 3. Fetch Token Usage from ai_usage table
+      // 3. Fetch Token Usage from ai_usage table (bounded)
       const { data: logs } = await supabase
         .from('ai_usage')
-        .select('prompt_tokens, completion_tokens');
+        .select('prompt_tokens, completion_tokens')
+        .order('created_at', { ascending: false })
+        .limit(2000);
 
       if (logs) {
         let gTokens = 0;
@@ -159,13 +170,15 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
     setSaving(true);
     try {
       const cleanKey = groqKey.trim();
+      const { normalizeGroqModelClient } = await import('@/services/systemConfigService');
+      const selectedModel = normalizeGroqModelClient(defaultModel);
 
       // 1. Post to Server-Side API Endpoint for persistent server storage and immediate cache update
       await Promise.allSettled([
         authFetch('/api/settings/ai_api_keys', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' } })
+          body: JSON.stringify({ value: { groq: cleanKey, default_model: selectedModel } })
         }),
         authFetch('/api/settings/ai_limits', {
           method: 'POST',
@@ -178,20 +191,20 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
           body: JSON.stringify({
             groq: {
               apiKey: cleanKey,
-              defaultModel: 'llama-3.3-70b-versatile',
+              defaultModel: selectedModel,
               monthlyTokenLimit: limits.monthly_token_limit
             }
           })
         })
       ]);
 
-      // 2. Direct Supabase admin_settings & platform_config fallback (and reset ai_key_rotated_at for new key cycle)
+      // 2. Direct Supabase admin_settings & platform_config fallback
       const nowIso = new Date().toISOString();
       try {
         await supabase.from('admin_settings').upsert([
           {
             setting_key: 'ai_api_keys',
-            setting_value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' },
+            setting_value: { groq: cleanKey, default_model: selectedModel },
             updated_at: nowIso
           },
           {
@@ -219,11 +232,14 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
       if (cleanKey) {
         await ApiKeyManager.setGroqApiKey(cleanKey);
         localStorage.setItem('groq_api_key', cleanKey);
+      } else {
+        await ApiKeyManager.removeGroqApiKey().catch(() => {});
+        localStorage.removeItem('groq_api_key');
       }
       localStorage.setItem('ai_limits', JSON.stringify(limits));
       localStorage.setItem('ai_key_rotated_at', nowIso);
 
-      toast.success("Groq API Key updated! Token usage telemetry reset for the new key cycle.");
+      toast.success("Groq API Key & Model updated! Synced across server and student AI tools.");
       loadTelemetryData();
     } catch (err: any) {
       toast.error("Failed to save settings: " + err.message);
@@ -241,7 +257,7 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
     try {
       const trimmedKey = groqKey.trim();
       const { testGroqConnection } = await import('@/services/systemConfigService');
-      const result = await testGroqConnection(trimmedKey);
+      const result = await testGroqConnection(trimmedKey, defaultModel);
 
       if (result.ok) {
         toast.success(result.message || 'Groq API Key verified successfully!');
@@ -364,8 +380,24 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Official Groq Cloud API key starting with <code className="text-foreground font-mono font-semibold">gsk_</code>. Provides real-time inference for all student questions.
+                Official Groq Cloud API key starting with <code className="text-foreground font-mono font-semibold">gsk_</code>. Synced to the server so every student uses it seamlessly.
               </p>
+
+              <div className="space-y-1.5 pt-2">
+                <label className="text-xs font-semibold text-foreground">Default Platform Groq Model</label>
+                <select
+                  value={defaultModel}
+                  onChange={e => setDefaultModel(e.target.value)}
+                  className="w-full h-9 px-3 rounded-md bg-background border border-input text-xs text-foreground focus:ring-1 focus:ring-primary outline-none"
+                >
+                  <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Recommended)</option>
+                  <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Ultra-Fast)</option>
+                  <option value="openai/gpt-oss-120b">GPT-OSS 120B (High Reasoning)</option>
+                  <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast Reasoning)</option>
+                  <option value="qwen/qwen3-32b">Qwen 3 32B (Math & Reasoning)</option>
+                  <option value="groq/compound-mini">Groq Compound Mini</option>
+                </select>
+              </div>
             </div>
 
             {/* Student Daily Usage Limits */}

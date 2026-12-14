@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { ShieldAlert } from 'lucide-react';
 
 const ProtectedRoute = () => {
-  const { user, profile } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
   const [maintenance, setMaintenance] = useState({ enabled: false, message: '' });
   const [loading, setLoading] = useState(true);
 
@@ -47,11 +47,18 @@ const ProtectedRoute = () => {
     };
   }, []);
 
-  if (loading) return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400">Loading workspace...</div>;
+  if (loading || authLoading) {
+    return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400">Loading workspace...</div>;
+  }
 
   const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
   const userEmail = (user?.email || profile?.email || '').toLowerCase().trim();
-  const isMasterAdmin = AUTHORIZED_ADMIN_EMAILS.includes(userEmail) || profile?.role === 'admin';
+  const normalizedRole = String(profile?.role || '').toLowerCase().trim();
+  const isMasterAdmin =
+    AUTHORIZED_ADMIN_EMAILS.includes(userEmail) ||
+    normalizedRole === 'admin' ||
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'superadmin';
 
   // Block access if maintenance mode is enabled AND user is not an admin
   if (maintenance.enabled && !isMasterAdmin) {

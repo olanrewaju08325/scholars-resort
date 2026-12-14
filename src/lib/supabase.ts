@@ -19,6 +19,34 @@ export const isSupabaseConfigured = Boolean(
 const supabaseUrl = isSupabaseConfigured ? rawSupabaseUrl : DEFAULT_SUPABASE_URL;
 const supabaseAnonKey = isSupabaseConfigured ? rawSupabaseAnonKey : DEFAULT_SUPABASE_ANON_KEY;
 
+export const SUPABASE_URL = supabaseUrl;
+export const SUPABASE_ANON_KEY = supabaseAnonKey;
+
+/**
+ * Removes stale or corrupted Supabase auth tokens & cached profile from browser storage.
+ * Safe to invoke whenever a returning user encounters an expired/invalid refresh token
+ * or corrupted auth session state after long inactivity.
+ */
+export function clearStaleSupabaseAuthStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('scholars_cached_profile');
+    localStorage.removeItem('supabase.auth.token');
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('sb-') && (k.endsWith('-auth-token') || k.endsWith('-auth-token-code-verifier')))) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch (_) {}
+    });
+  } catch (_) {}
+}
+
 // Construct explicit Realtime WebSocket endpoint URL
 const supabaseRealtimeUrl = isSupabaseConfigured && supabaseUrl
   ? `${supabaseUrl.replace(/^http/i, 'ws')}/realtime/v1`
@@ -46,9 +74,27 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
   global: {
     fetch: async (url, options) => {
-      // 1. If unconfigured or placeholder URL, prevent actual network fetch and return empty mock response
+      const urlStr = String(url);
+      const isAuthOrStorageRequest =
+        urlStr.includes('/auth/v1/') || urlStr.includes('/storage/v1/');
+
+      // 1. If unconfigured or placeholder URL, fail auth with 503 (never 200!) and keep safe empty REST fallback
       if (!isSupabaseConfigured) {
         console.warn('[Supabase Client] Request suppressed because VITE_SUPABASE_URL is unconfigured or placeholder.');
+        if (isAuthOrStorageRequest) {
+          return new Response(
+            JSON.stringify({
+              error: 'supabase_unconfigured',
+              error_description: 'Supabase connection settings are missing or invalid.',
+              msg: 'Supabase connection settings are missing or invalid.',
+              message: 'Supabase connection settings are missing or invalid.'
+            }),
+            {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          );
+        }
         return new Response(
           JSON.stringify({ 
             error: {
@@ -65,22 +111,22 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
       }
 
       // 2. Intercept known optional legacy tables that may not exist in remote Supabase
-      let urlStr = String(url);
+      let activeUrlStr = urlStr;
 
       // Auto-sanitize library_materials queries requesting non-existent 'type' column (real column is material_type)
-      if (urlStr.includes('/rest/v1/library_materials')) {
-        urlStr = urlStr.replace(/%2Ctype\b/g, '').replace(/,type\b/g, '');
-        url = urlStr;
+      if (!isAuthOrStorageRequest && activeUrlStr.includes('/rest/v1/library_materials')) {
+        activeUrlStr = activeUrlStr.replace(/%2Ctype\b/g, '').replace(/,type\b/g, '');
+        url = activeUrlStr;
       }
 
       // Auto-sanitize exam_sessions queries: 'created_at' does not exist in schema (real column is 'started_at')
-      if (urlStr.includes('/rest/v1/exam_sessions')) {
-        urlStr = urlStr
+      if (!isAuthOrStorageRequest && activeUrlStr.includes('/rest/v1/exam_sessions')) {
+        activeUrlStr = activeUrlStr
           .replace(/(%2C|,)?created_at\b/gi, (match, prefix) => (prefix || '') + 'started_at')
           .replace(/created_at=gte\./gi, 'started_at=gte.')
           .replace(/created_at=lte\./gi, 'started_at=lte.')
           .replace(/order=created_at\b/gi, 'order=started_at');
-        url = urlStr;
+        url = activeUrlStr;
 
         // Clean POST/PATCH payload to remove columns that don't exist on remote exam_sessions table
         if (options?.body && (options.method === 'POST' || options.method === 'PATCH' || !options.method)) {
@@ -241,8 +287,8 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
               headers: { 'Content-Type': 'application/json', 'content-range': '0-0/0' }
             });
           } else if (validUUIDs.length !== rawIds.length) {
-            urlStr = urlStr.replace(inMatch[0], `subject_id=in.(${validUUIDs.map(id => `"${id}"`).join(',')})`);
-            url = urlStr;
+            activeUrlStr = activeUrlStr.replace(inMatch[0], `subject_id=in.(${validUUIDs.map(id => `"${id}"`).join(',')})`);
+            url = activeUrlStr;
           }
         }
         const eqMatch = urlStr.match(/[?&]subject_id=eq\.([^&]+)/);
@@ -274,94 +320,134 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 
       // 3. Perform real fetch with automatic retry on network glitches (e.g. ERR_NETWORK_CHANGED)
       let attempts = 0;
-      const maxAttempts = 2;
+      const maxAttempts = 3;
 
       while (attempts < maxAttempts) {
         attempts++;
         try {
           const response = await fetch(url, options);
-          
-          // Gracefully intercept 400/403/404/500 on known auxiliary and schema-sensitive tables
+
+          // Never rewrite /auth/v1/* or /storage/v1/* non-OK responses into REST table fallbacks
           if (!response.ok) {
-            const isInterceptableTable = (
-              urlStr.includes('/rest/v1/admin_settings') ||
-              urlStr.includes('/rest/v1/platform_config') ||
-              urlStr.includes('/rest/v1/activity_logs') ||
-              urlStr.includes('/rest/v1/content_ingestion_jobs') ||
-              urlStr.includes('/rest/v1/study_plan_tasks') ||
-              urlStr.includes('/rest/v1/library_materials') ||
-              urlStr.includes('/rest/v1/ai_usage') ||
-              urlStr.includes('/rest/v1/session_answers') ||
-              urlStr.includes('/rest/v1/tournament_participants') ||
-              urlStr.includes('/rest/v1/exam_sessions') || 
-              urlStr.includes('/rest/v1/user_progress') || 
-              urlStr.includes('/rest/v1/reported_errors') ||
-              urlStr.includes('/rest/v1/weekly_challenges') ||
-              urlStr.includes('/rest/v1/study_logs')
-            );
+            if (!isAuthOrStorageRequest) {
+              const isInterceptableTable = (
+                urlStr.includes('/rest/v1/admin_settings') ||
+                urlStr.includes('/rest/v1/platform_config') ||
+                urlStr.includes('/rest/v1/activity_logs') ||
+                urlStr.includes('/rest/v1/content_ingestion_jobs') ||
+                urlStr.includes('/rest/v1/study_plan_tasks') ||
+                urlStr.includes('/rest/v1/library_materials') ||
+                urlStr.includes('/rest/v1/ai_usage') ||
+                urlStr.includes('/rest/v1/session_answers') ||
+                urlStr.includes('/rest/v1/tournament_participants') ||
+                urlStr.includes('/rest/v1/exam_sessions') ||
+                urlStr.includes('/rest/v1/user_progress') ||
+                urlStr.includes('/rest/v1/reported_errors') ||
+                urlStr.includes('/rest/v1/weekly_challenges') ||
+                urlStr.includes('/rest/v1/study_logs')
+              );
 
-            if (isInterceptableTable) {
-              // Return safe empty list or fallback object with 200 status
-              const isMaintenanceKey = urlStr.includes('maintenance_mode');
-              const defaultPayload = isMaintenanceKey 
-                ? [{ setting_value: { enabled: false, message: '' }, value: { enabled: false, message: '' } }]
-                : (options?.method === 'POST' || options?.method === 'PATCH' ? {} : []);
+              if (isInterceptableTable) {
+                const isMaintenanceKey = urlStr.includes('maintenance_mode');
+                const defaultPayload = isMaintenanceKey
+                  ? [{ setting_value: { enabled: false, message: '' }, value: { enabled: false, message: '' } }]
+                  : (options?.method === 'POST' || options?.method === 'PATCH' ? {} : []);
 
-              return new Response(JSON.stringify(defaultPayload), {
-                status: 200,
-                headers: { 
-                  'Content-Type': 'application/json',
-                  'content-range': '0-0/0'
-                }
-              });
+                return new Response(JSON.stringify(defaultPayload), {
+                  status: 200,
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'content-range': '0-0/0'
+                  }
+                });
+              }
             }
 
-            logErrorDiag({
-              endpoint: urlStr,
-              method: options?.method || 'GET',
-              status: response.status,
-              errorMessage: `Supabase REST HTTP ${response.status}`,
-              requestPayload: options?.body ? (typeof options.body === 'string' ? options.body.slice(0, 300) : options.body) : undefined,
-              sessionState: { isAuthenticated: true },
-              networkTimeout: false
-            });
+            // Log non-400 auth errors or REST errors cleanly (skip expected invalid login 400 noise if preferred, or log HTTP >= 500 / REST errors)
+            if (!isAuthOrStorageRequest || response.status >= 500) {
+              logErrorDiag({
+                endpoint: activeUrlStr,
+                method: options?.method || 'GET',
+                status: response.status,
+                errorMessage: `Supabase HTTP ${response.status}`,
+                requestPayload: options?.body && !isAuthOrStorageRequest
+                  ? (typeof options.body === 'string' ? options.body.slice(0, 300) : options.body)
+                  : undefined,
+                sessionState: { isAuthenticated: true },
+                networkTimeout: false
+              });
+            }
           }
 
           return response;
         } catch (err: any) {
           if (attempts < maxAttempts) {
-            // Brief backoff before retry on network transition
-            await new Promise(res => setTimeout(res, 350));
+            await new Promise(res => setTimeout(res, 350 * attempts));
             continue;
           }
 
           console.warn('[Supabase Client] Network connectivity error intercepted:', err?.message || err);
 
           logErrorDiag({
-            endpoint: urlStr,
+            endpoint: activeUrlStr,
             method: options?.method || 'GET',
             status: 0,
             errorMessage: err?.message || 'Supabase Network Timeout',
-            requestPayload: options?.body ? (typeof options.body === 'string' ? options.body.slice(0, 300) : options.body) : undefined,
-            sessionState: { isAuthenticated: true },
+            requestPayload: options?.body && !isAuthOrStorageRequest
+              ? (typeof options.body === 'string' ? options.body.slice(0, 300) : options.body)
+              : undefined,
+            sessionState: { isAuthenticated: !isAuthOrStorageRequest },
             networkTimeout: true
           });
 
+          // CRITICAL: For /auth/v1/* and /storage/v1/* NEVER return status: 200 on network errors!
+          // Returning status 200 causes GoTrueClient to throw AuthInvalidTokenResponseError ("Auth session or user missing").
+          // Returning HTTP 503 with GoTrue error fields produces a proper retryable/network error instead.
+          if (isAuthOrStorageRequest) {
+            return new Response(
+              JSON.stringify({
+                error: 'network_error',
+                error_description: err?.message || 'Authentication service temporarily unreachable.',
+                msg: err?.message || 'Authentication service temporarily unreachable.',
+                message: err?.message || 'Authentication service temporarily unreachable.'
+              }),
+              {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            );
+          }
+
           return new Response(
-            JSON.stringify({ 
+            JSON.stringify({
               error: {
                 message: `Database connection temporarily unavailable (${err?.message || 'Network transition'}). Safe fallback active.`,
                 code: 'FETCH_ERROR',
                 details: err?.message
-              }, 
-              data: isMissingOptionalTable ? [] : null 
-            }), 
+              },
+              data: isMissingOptionalTable ? [] : null
+            }),
             {
-              status: 200, // Return 200 with error/null payload to prevent browser red resource crash
+              status: 200,
               headers: { 'Content-Type': 'application/json' }
             }
           );
         }
+      }
+
+      if (isAuthOrStorageRequest) {
+        return new Response(
+          JSON.stringify({
+            error: 'network_error',
+            error_description: 'Authentication service temporarily unreachable.',
+            msg: 'Authentication service temporarily unreachable.',
+            message: 'Authentication service temporarily unreachable.'
+          }),
+          {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        );
       }
 
       return new Response(JSON.stringify(isMissingOptionalTable ? [] : null), {

@@ -313,11 +313,12 @@ export const downloadSubjectPack = async (
     console.warn(`[OfflineStore] Primary query error for ${canonicalName}:`, queryErr);
   }
 
-  // Fallback: If 0 questions returned by ID and subject has a clear name, search by subject relation or name alias
+  // Fallback: If 0 questions returned by ID, match subjects strictly by canonical name
   if (data.length === 0) {
     try {
-      const { data: altSubs } = await supabase.from('subjects').select('id, name').ilike('name', `%${canonicalName}%`);
-      if (altSubs && altSubs.length > 0) {
+      const { data: allSubs } = await supabase.from('subjects').select('id, name');
+      const altSubs = (allSubs || []).filter(s => s.id && isUUID(s.id) && normalizeSubjectName(s.name || '') === canonicalName);
+      if (altSubs.length > 0) {
         const altIds = altSubs.map(s => s.id).filter(isUUID);
         if (altIds.length > 0) {
           data = await fetchAllRowsPaginated(

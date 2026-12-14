@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Home, Bug, Copy, WifiOff, Database, HardDrive, RotateCcw, ShieldAlert } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { logErrorDiag } from '@/lib/errorDiagStorage';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -110,6 +111,24 @@ export class ErrorBoundary extends React.Component<
         }, 300);
         return;
       }
+    }
+
+    try {
+      logErrorDiag({
+        endpoint: window.location.pathname || 'ui_render',
+        method: 'RENDER',
+        status: 500,
+        errorMessage: `${error?.name || 'Error'}: ${error?.message || 'Unknown render error'} (${errorId})`,
+        requestPayload: {
+          componentStack: info.componentStack?.substring(0, 400),
+        },
+        sessionState: {
+          isAuthenticated: false,
+        },
+        networkTimeout: false,
+      });
+    } catch {
+      // Ignore local diagnostic logging errors
     }
 
     // Try logging to Supabase platform_error_logs safely
@@ -228,8 +247,8 @@ export class ErrorBoundary extends React.Component<
               <h1 className="text-2xl font-display font-bold mb-3">Connection Interrupted</h1>
               <p className="text-muted-foreground mb-6 text-sm leading-relaxed">
                 {!isSupabaseConfigured 
-                  ? 'Supabase environment variables (VITE_SUPABASE_URL) are not configured yet. Please configure them in your server environment.'
-                  : 'Unable to connect to the Scholars Resort cloud database. You can continue practicing completely offline using your downloaded question packs.'}
+                  ? 'Supabase connection settings are missing in this build. Verify your project URL and public key configuration.'
+                  : 'Unable to reach the Scholars Resort cloud database right now. Check your internet connection or continue practicing offline using your downloaded question packs.'}
               </p>
 
               {this.state.error && (

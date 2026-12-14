@@ -6,17 +6,20 @@ import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { Brain, Settings2, Save, Play, RefreshCw, Command, Cpu, Key, Zap, CheckCircle2, AlertCircle, BarChart3, ShieldCheck } from 'lucide-react';
 import { callGroqAPI, getGroqApiKey } from '@/services/aiService';
+import { testGroqConnection, normalizeGroqModelClient } from '@/services/systemConfigService';
 
 export const AIPromptStudioTab = () => {
   const [prompts, setPrompts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [showNewPromptForm, setShowNewPromptForm] = useState(false);
+  const [newPromptFeatureName, setNewPromptFeatureName] = useState('');
   
   // Currently editing prompt state
   const [selectedPromptId, setSelectedPromptId] = useState<string | null>(null);
   const [featureName, setFeatureName] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
-  const [modelType, setModelType] = useState('openai/gpt-oss-120b');
+  const [modelType, setModelType] = useState('llama-3.3-70b-versatile');
   const [temperature, setTemperature] = useState(0.7);
 
   // Key Testing State
@@ -37,7 +40,7 @@ export const AIPromptStudioTab = () => {
     setSelectedPromptId(prompt.id);
     setFeatureName(prompt.feature_name);
     setSystemPrompt(prompt.system_prompt || '');
-    setModelType(prompt.model || 'openai/gpt-oss-120b');
+    setModelType(normalizeGroqModelClient(prompt.model || 'llama-3.3-70b-versatile'));
     setTemperature(prompt.temperature || 0.7);
     setTestOutput('');
   }, []);
@@ -126,40 +129,26 @@ export const AIPromptStudioTab = () => {
     setSaving(false);
   };
 
-  // Live Test Groq Key Direct
+  // Live Test Groq Key via authoritative /api/admin/test-groq endpoint
   const testGroqKey = async () => {
     setTestingGroq(true);
     setGroqStatus({});
-    const startTime = Date.now();
 
     try {
       const key = await getGroqApiKey();
       const trimmedKey = key ? key.trim() : '';
+      const result = await testGroqConnection(trimmedKey, modelType || 'llama-3.3-70b-versatile');
 
-      const res = await fetch('/api/groq-chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(trimmedKey ? { 'x-groq-key': trimmedKey } : {})
-        },
-        body: JSON.stringify({
-          model: modelType || 'llama-3.3-70b-versatile',
-          messages: [{ role: 'user', content: 'Respond with "Groq Engine Online"' }]
-        })
-      });
-
-      const latency = Date.now() - startTime;
-      if (!res.ok) throw new Error(`Groq server proxy responded with status ${res.status}`);
-
-      const data = await res.json();
-      const content = data?.text || data?.content || 'Groq Active';
+      if (!result.ok) {
+        throw new Error(result.message || 'Groq verification failed.');
+      }
 
       setGroqStatus({
         ok: true,
-        latency,
-        msg: `${content} (${modelType || 'llama-3.3-70b-versatile'})`
+        latency: result.latencyMs,
+        msg: result.message || `Connected (${result.testedModel || modelType})`
       });
-      toast.success(`Groq API verified! Reply: "${content}" (${latency}ms)`);
+      toast.success(result.message || `Groq API verified (${result.latencyMs || 0}ms)`);
     } catch (err: any) {
       setGroqStatus({ ok: false, msg: err.message });
       toast.error(`Groq Key Test Failed: ${err.message}`);
@@ -176,7 +165,7 @@ export const AIPromptStudioTab = () => {
       const output = await callGroqAPI([
         { role: 'system', content: systemPrompt },
         { role: 'user', content: testInput }
-      ], modelType, temperature);
+      ], modelType, temperature, { requireLiveAi: true });
 
       setTestOutput(output);
       fetchAIUsage(); // Refresh usage analytics
@@ -188,14 +177,17 @@ export const AIPromptStudioTab = () => {
   };
 
   const createNewPrompt = async () => {
-    const newName = window.prompt("Enter feature prompt ID (e.g. 'essay_grader'):");
-    if (!newName) return;
+    const newName = newPromptFeatureName.trim();
+    if (!newName) {
+      toast.error('Please enter a feature prompt ID (e.g. essay_grader).');
+      return;
+    }
 
     const formattedName = newName.toLowerCase().replace(/\s+/g, '_');
     const { error } = await supabase.from('admin_ai_prompts').insert({
       feature_name: formattedName,
       system_prompt: "You are an expert AI tutor for Nigerian JAMB students...",
-      model: "openai/gpt-oss-120b",
+      model: "llama-3.3-70b-versatile",
       temperature: 0.7
     });
 
@@ -203,6 +195,8 @@ export const AIPromptStudioTab = () => {
       toast.error(`Failed to create: ${error.message}`);
     } else {
       toast.success("New AI Feature Prompt registered!");
+      setNewPromptFeatureName('');
+      setShowNewPromptForm(false);
       fetchPrompts();
     }
   };
@@ -216,10 +210,27 @@ export const AIPromptStudioTab = () => {
           </h2>
           <p className="text-slate-400 text-xs sm:text-sm">Configure Groq system prompts, test model outputs live, and track token metrics.</p>
         </div>
-        <Button onClick={createNewPrompt} className="bg-primary hover:bg-primary/90 shrink-0 text-xs sm:text-sm">
-          <Command className="w-4 h-4 mr-2" /> Register AI Feature
+        <Button onClick={() => setShowNewPromptForm(prev => !prev)} className="bg-primary hover:bg-primary/90 shrink-0 text-xs sm:text-sm">
+          <Command className="w-4 h-4 mr-2" /> {showNewPromptForm ? 'Cancel' : 'Register AI Feature'}
         </Button>
       </div>
+
+      {showNewPromptForm && (
+        <Card className="bg-slate-900 border-primary/40 text-slate-100">
+          <CardContent className="p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+            <Input
+              value={newPromptFeatureName}
+              onChange={(e) => setNewPromptFeatureName(e.target.value)}
+              placeholder="Enter feature prompt ID (e.g. essay_grader)..."
+              className="bg-slate-950 border-slate-700 text-sm flex-1"
+              onKeyDown={(e) => e.key === 'Enter' && createNewPrompt()}
+            />
+            <Button onClick={createNewPrompt} size="sm" className="bg-primary hover:bg-primary/90 shrink-0">
+              Create Feature Prompt
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -343,10 +354,12 @@ export const AIPromptStudioTab = () => {
                       onChange={(e) => setModelType(e.target.value)} 
                       className="w-full h-10 bg-slate-950 border border-slate-800 rounded-md px-3 text-sm focus:ring-1 focus:ring-primary outline-none"
                     >
-                      <option value="openai/gpt-oss-120b">Groq GPT OSS 120B (High Capacity & Reasoning)</option>
-                      <option value="openai/gpt-oss-20b">Groq GPT OSS 20B (Ultra-Fast)</option>
-                      <option value="groq/compound">Groq Compound (Multimodal / General)</option>
-                      <option value="groq/compound-mini">Groq Compound Mini (Lightning Speed)</option>
+                      <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Recommended)</option>
+                      <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Ultra-Fast)</option>
+                      <option value="openai/gpt-oss-120b">GPT-OSS 120B (High Capacity & Reasoning)</option>
+                      <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast Reasoning)</option>
+                      <option value="qwen/qwen3-32b">Qwen 3 32B (Math & Reasoning)</option>
+                      <option value="groq/compound-mini">Groq Compound Mini</option>
                     </select>
                   </div>
 

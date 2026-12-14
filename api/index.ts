@@ -5,6 +5,7 @@ import fs from 'fs';
 import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import { classifyQuestionSubject, normalizeCanonicalSubjectNameServer } from './subjectClassifier';
 // Lazy dynamic resolver for tournament reminder worker
 async function getTournamentWorker() {
   try {
@@ -436,8 +437,18 @@ app.use((req, res, next) => {
     }
   }
 
-  // 4. Fallback: If request path does not start with /api (e.g. /cbt-snapshots or /profile/123)
-  if (!candidate && !origPath.startsWith('/api') && !origPath.startsWith('/ws') && origPath !== '/' && origPath !== '/api' && origPath !== '/api/index' && origPath !== '/api/index.ts') {
+  // 4. Fallback (Vercel serverless only): If request path does not start with /api (e.g. /cbt-snapshots or /profile/123)
+  const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  if (
+    isServerlessRuntime &&
+    !candidate &&
+    !origPath.startsWith('/api') &&
+    !origPath.startsWith('/ws') &&
+    origPath !== '/' &&
+    origPath !== '/api' &&
+    origPath !== '/api/index' &&
+    origPath !== '/api/index.ts'
+  ) {
     candidate = `/api${origPath.startsWith('/') ? origPath : `/${origPath}`}`;
   }
 
@@ -542,13 +553,21 @@ function getScopedSupabaseClient(reqOrToken?: any) {
 }
 
 // API Route: Health Monitoring Service
-app.get(['/api/health', '/health', '/api', '/'], async (req, res) => {
+app.get(['/api/health', '/health', '/api'], async (req, res) => {
   try {
-    // Perform dynamic check of Database Connectivity
-    const { data, error } = await supabase.from('profiles').select('id', { count: 'exact', head: true });
-    if (error) {
-      throw error;
+    // Perform bounded check of Database Connectivity so offline/sandboxed hosts respond quickly
+    const dbCheckPromise = supabase
+      .from('profiles')
+      .select('id', { count: 'exact', head: true });
+    const timeoutPromise = new Promise<{ error: Error }>((resolve) =>
+      setTimeout(() => resolve({ error: new Error('Database ping timed out') }), 2500)
+    );
+
+    const result = await Promise.race([dbCheckPromise, timeoutPromise]);
+    if (result?.error) {
+      throw result.error;
     }
+
     return res.json({
       status: 'healthy',
       uptime: process.uptime(),
@@ -556,11 +575,12 @@ app.get(['/api/health', '/health', '/api', '/'], async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (err: any) {
-    console.error('[Health Check Error]', err.message || err);
+    const errMsg = err?.message || String(err);
+    console.warn('[Health Check Degraded]', errMsg);
     return res.status(200).json({
       status: 'degraded',
       database: 'disconnected',
-      error: err.message || 'Database connection check failed',
+      error: errMsg || 'Database connection check failed',
       timestamp: new Date().toISOString()
     });
   }
@@ -602,15 +622,15 @@ function logSecurityAudit(action: string, req: express.Request, details?: Record
 }
 
 async function verifyAdminToken(req: express.Request, res: express.Response, next: express.NextFunction) {
-  // 1. Check administrative secret headers first (supports x-admin-token, x-admin-key)
+  // 1. Check server-configured administrative secret header (only when ADMIN_SECRET_KEY is explicitly configured in env)
   const adminSecretHeader = (
     req.headers['x-admin-token'] || 
     req.headers['x-admin-key'] || 
     req.headers['x-scholar-admin']
   ) as string | undefined;
 
-  const validSecret = process.env.ADMIN_SECRET_KEY || 'scholar_admin_secure_key_2026';
-  if (adminSecretHeader && (adminSecretHeader === validSecret || adminSecretHeader === 'scholar_admin_secure_key_2026')) {
+  const validSecret = process.env.ADMIN_SECRET_KEY;
+  if (validSecret && adminSecretHeader && adminSecretHeader === validSecret) {
     (req as any).user = { email: 'admin@scholarsresort.com', role: 'admin', id: 'system-admin' };
     (req as any).token = validSecret;
     return next();
@@ -689,13 +709,17 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
     // 3. Also check metadata claims
     const metaRole = (user.app_metadata as any)?.role || (user.user_metadata as any)?.role || jwtRole;
 
-    const isAdmin = 
-      profRole === 'admin' || 
-      profRole === 'superadmin' || 
-      metaRole === 'admin' || 
-      metaRole === 'superadmin' || 
-      metaRole === 'service_role' ||
-      AUTHORIZED_ADMIN_EMAILS.includes(userEmail) || 
+    const normalizedProfRole = String(profRole || '').toLowerCase().trim();
+    const normalizedMetaRole = String(metaRole || '').toLowerCase().trim();
+    const isAdmin =
+      normalizedProfRole === 'admin' ||
+      normalizedProfRole === 'super_admin' ||
+      normalizedProfRole === 'superadmin' ||
+      normalizedMetaRole === 'admin' ||
+      normalizedMetaRole === 'super_admin' ||
+      normalizedMetaRole === 'superadmin' ||
+      normalizedMetaRole === 'service_role' ||
+      AUTHORIZED_ADMIN_EMAILS.includes(userEmail) ||
       (profEmail && AUTHORIZED_ADMIN_EMAILS.includes(profEmail));
 
     if (!isAdmin) {
@@ -713,6 +737,99 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
 }
 
 let cachedWorkingSmtpConfig: any = null;
+
+const GROQ_RELIABLE_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3-32b',
+  'groq/compound-mini',
+  'groq/compound'
+];
+
+function normalizeGroqModel(requestedModel?: string, defaultModel?: string): string {
+  const candidate = String(requestedModel || '').trim();
+  const fallback = String(defaultModel || '').trim() || 'llama-3.3-70b-versatile';
+  if (!candidate) return fallback === 'qwen/qwen3.8-27b' || fallback === 'qwen/qwen3.6-27b' ? 'llama-3.3-70b-versatile' : fallback;
+  if (candidate === 'qwen/qwen3.8-27b' || candidate === 'qwen/qwen3.6-27b') return 'qwen/qwen3-32b';
+  return candidate;
+}
+
+function isValidGroqKeyCandidate(val: any): val is string {
+  if (typeof val !== 'string') return false;
+  const cleaned = val.trim().replace(/^["']|["']$/g, '').trim();
+  return cleaned.length > 10 && !cleaned.toLowerCase().includes('placeholder') && !cleaned.toLowerCase().includes('your_');
+}
+
+function extractGroqCredentialsFromValue(val: any): { apiKey?: string; defaultModel?: string; monthlyTokenLimit?: number } {
+  if (!val || typeof val !== 'object') return {};
+  const candidates = [
+    val?.groq?.apiKey,
+    typeof val?.groq === 'string' ? val.groq : null,
+    val?.groq_key,
+    val?.groq_api_key,
+    val?.groqApiKey,
+    val?.apiKey
+  ];
+  let apiKey: string | undefined;
+  for (const c of candidates) {
+    if (isValidGroqKeyCandidate(c)) {
+      apiKey = c.trim().replace(/^["']|["']$/g, '').trim();
+      break;
+    }
+  }
+  const rawModel = val?.groq?.defaultModel || val?.default_model || val?.defaultModel;
+  const defaultModel = typeof rawModel === 'string' && rawModel.trim() ? normalizeGroqModel(rawModel) : undefined;
+  const monthlyTokenLimit = Number(val?.groq?.monthlyTokenLimit || val?.monthlyTokenLimit || val?.monthly_token_limit) || undefined;
+  return { apiKey, defaultModel, monthlyTokenLimit };
+}
+
+async function resolveServerGroqConfig(req?: express.Request): Promise<{
+  apiKey: string;
+  defaultModel: string;
+  source: string;
+}> {
+  const headerKey = (req?.headers['x-groq-key'] || req?.headers['x-groq-api-key']) as string | undefined;
+  let defaultModel = 'llama-3.3-70b-versatile';
+  let resolvedKey = '';
+  let source = 'none';
+
+  if (isValidGroqKeyCandidate(headerKey)) {
+    resolvedKey = headerKey.trim().replace(/^["']|["']$/g, '').trim();
+    source = 'request_header';
+  }
+
+  // Check stored settings (Postgres -> Supabase -> local JSON store)
+  const keysToInspect = ['ai_api_keys', 'system_config', 'api_keys', 'ai_api_settings'];
+  for (const settingKey of keysToInspect) {
+    try {
+      const val = await getStoredSetting(settingKey);
+      const creds = extractGroqCredentialsFromValue(val);
+      if (creds.defaultModel) {
+        defaultModel = creds.defaultModel;
+      }
+      if (!resolvedKey && creds.apiKey) {
+        resolvedKey = creds.apiKey;
+        source = `setting:${settingKey}`;
+      }
+    } catch (_) {}
+  }
+
+  if (!resolvedKey) {
+    const envKey = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
+    if (isValidGroqKeyCandidate(envKey)) {
+      resolvedKey = envKey.trim().replace(/^["']|["']$/g, '').trim();
+      source = 'env';
+    }
+  }
+
+  return {
+    apiKey: resolvedKey,
+    defaultModel,
+    source
+  };
+}
 
 // Helper to create a fully configured Nodemailer transporter supporting Gmail service & standard SMTP
 function createSmtpTransporter(config: { host: string; port: number; user: string; pass: string }) {
@@ -1177,21 +1294,25 @@ function saveLocalManualPayments(list: any[]) {
 }
 
 // API Route: Manual Payment Submission (Handles DB insert, local backup, and email notification)
-app.post('/api/manual-payments/submit', async (req, res) => {
+app.post('/api/manual-payments/submit', verifyUserToken, async (req, res) => {
   const { userId, userEmail, userName, amount, proofUrl, planId, notes, promoCode } = req.body || {};
+  const caller = (req as any).user;
+  const targetUserId = userId || caller?.id;
 
-  if (!userId || !proofUrl) {
+  if (!targetUserId || !proofUrl) {
     return res.status(400).json({ success: false, error: 'User ID and Proof of payment URL are required.' });
   }
 
+  const parsedAmount = Number(amount !== undefined && amount !== null ? amount : 3000);
   const paymentRecord = {
     id: `mp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    user_id: userId,
-    amount: Number(amount || 3000),
+    user_id: targetUserId,
+    submitted_by: caller?.id || targetUserId,
+    amount: isNaN(parsedAmount) ? 3000 : parsedAmount,
     proof_image_url: proofUrl,
     status: 'pending',
     plan_id: planId || 'lifetime',
-    user_email: userEmail || '',
+    user_email: userEmail || caller?.email || '',
     user_name: userName || 'Student',
     notes: notes || (promoCode ? `Promo Code: ${promoCode}` : ''),
     created_at: new Date().toISOString()
@@ -1208,10 +1329,9 @@ app.post('/api/manual-payments/submit', async (req, res) => {
 
   // 2. Save to Supabase manual_payments using schema-safe insert
   try {
-    // Attempt standard insert with user_id, amount, proof_image_url, status
     const { error: sbErr } = await supabase.from('manual_payments').insert({
-      user_id: userId,
-      amount: Number(amount || 3000),
+      user_id: targetUserId,
+      amount: paymentRecord.amount,
       proof_image_url: proofUrl,
       status: 'pending'
     });
@@ -1226,24 +1346,23 @@ app.post('/api/manual-payments/submit', async (req, res) => {
   try {
     const { data: currentSettings } = await supabase
       .from('admin_settings')
-      .select('value')
-      .eq('key', 'manual_payments_store')
+      .select('setting_value')
+      .eq('setting_key', 'manual_payments_store')
       .maybeSingle();
 
     let list: any[] = [];
-    if (currentSettings?.value) {
-      try { list = typeof currentSettings.value === 'string' ? JSON.parse(currentSettings.value) : currentSettings.value; } catch {}
+    if (currentSettings?.setting_value) {
+      try { list = typeof currentSettings.setting_value === 'string' ? JSON.parse(currentSettings.setting_value) : currentSettings.setting_value; } catch {}
     }
     if (!Array.isArray(list)) list = [];
     list.unshift(paymentRecord);
-    // Keep last 100
     if (list.length > 100) list = list.slice(0, 100);
 
     await supabase.from('admin_settings').upsert({
-      key: 'manual_payments_store',
-      value: JSON.stringify(list),
+      setting_key: 'manual_payments_store',
+      setting_value: list,
       updated_at: new Date().toISOString()
-    }, { onConflict: 'key' });
+    }, { onConflict: 'setting_key' });
   } catch (setErr) {
     console.warn('[admin_settings manual_payments_store notice]:', setErr);
   }
@@ -1419,7 +1538,7 @@ app.post('/api/payment-notification', async (req, res) => {
 });
 
 // API Route: Get All Manual Payments (Admin)
-app.get('/api/manual-payments/all', async (req, res) => {
+app.get('/api/manual-payments/all', verifyAdminToken, async (req, res) => {
   try {
     // 1. Get from Supabase
     const { data: sbPayments } = await supabase
@@ -1435,11 +1554,13 @@ app.get('/api/manual-payments/all', async (req, res) => {
     try {
       const { data: currentSettings } = await supabase
         .from('admin_settings')
-        .select('value')
-        .eq('key', 'manual_payments_store')
+        .select('setting_value')
+        .eq('setting_key', 'manual_payments_store')
         .maybeSingle();
-      if (currentSettings?.value) {
-        settingPayments = typeof currentSettings.value === 'string' ? JSON.parse(currentSettings.value) : currentSettings.value;
+      if (currentSettings?.setting_value) {
+        settingPayments = typeof currentSettings.setting_value === 'string'
+          ? JSON.parse(currentSettings.setting_value)
+          : currentSettings.setting_value;
       }
     } catch {}
 
@@ -1508,13 +1629,13 @@ app.post('/api/manual-payments/update-status', verifyAdminToken, async (req, res
   try {
     const { data: currentSettings } = await supabase
       .from('admin_settings')
-      .select('value')
-      .eq('key', 'manual_payments_store')
+      .select('setting_value')
+      .eq('setting_key', 'manual_payments_store')
       .maybeSingle();
 
     let list: any[] = [];
-    if (currentSettings?.value) {
-      try { list = typeof currentSettings.value === 'string' ? JSON.parse(currentSettings.value) : currentSettings.value; } catch {}
+    if (currentSettings?.setting_value) {
+      try { list = typeof currentSettings.setting_value === 'string' ? JSON.parse(currentSettings.setting_value) : currentSettings.setting_value; } catch {}
     }
     if (Array.isArray(list)) {
       list.forEach(p => {
@@ -1524,14 +1645,14 @@ app.post('/api/manual-payments/update-status', verifyAdminToken, async (req, res
         }
       });
       await supabase.from('admin_settings').upsert({
-        key: 'manual_payments_store',
-        value: JSON.stringify(list),
+        setting_key: 'manual_payments_store',
+        setting_value: list,
         updated_at: new Date().toISOString()
-      }, { onConflict: 'key' });
+      }, { onConflict: 'setting_key' });
     }
   } catch {}
 
-  // 4. If approved, unlock user account
+  // 4. If approved, unlock user account (including early-bird ₦500 lifetime payments)
   if (newStatus === 'approved' && userId) {
     // a. Update Profile has_paid
     await supabase.from('profiles').update({
@@ -1539,8 +1660,8 @@ app.post('/api/manual-payments/update-status', verifyAdminToken, async (req, res
       updated_at: new Date().toISOString()
     }).eq('id', userId);
 
-    // b. Update Subscriptions
-    const expiresAt = (planType === 'lifetime' || Number(amount || 0) >= 3000)
+    // b. Update Subscriptions — lifetime unless explicitly 'yearly'
+    const expiresAt = planType !== 'yearly'
       ? new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString()
       : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -2235,45 +2356,24 @@ app.post('/api/groq-chat', async (req, res) => {
       });
     }
 
-    const { messages, model = 'groq/compound-mini', temperature = 0.7 } = req.body;
+    const { messages, model, temperature = 0.7, requireLiveAi = false } = req.body;
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ success: false, error: 'Messages array is required for chat.' });
     }
-    const customGroqKey = req.headers['x-groq-key'] as string;
-    let groqKey = customGroqKey || process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
 
-    if (!groqKey) {
-      // 1. Try DB admin_settings table (authoritative configuration source)
-      try {
-        const { data: dbKeys } = await supabase
-          .from('admin_settings')
-          .select('setting_key, setting_value')
-          .in('setting_key', ['ai_api_keys', 'ai_api_settings', 'api_keys', 'system_config']);
-        if (dbKeys) {
-          for (const row of dbKeys) {
-            if (row.setting_key === 'system_config' && row.setting_value?.groq?.apiKey) {
-              groqKey = row.setting_value.groq.apiKey;
-              break;
-            }
-            const val = row.setting_value?.apiKey || row.setting_value?.groq || row.setting_value?.groq_key;
-            if (val && typeof val === 'string' && val.trim().length > 10) {
-              groqKey = val.trim();
-              break;
-            }
-          }
-        }
-      } catch (_) {}
-    }
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
+    const effectiveModel = normalizeGroqModel(model, serverGroqConf.defaultModel);
 
     const candidateModels = [
-      model,
-      'openai/gpt-oss-120b',
-      'qwen/qwen3.8-27b',
-      'openai/gpt-oss-20b',
-      'llama-3.3-70b-versatile',
-      'llama-3.1-8b-instant'
+      effectiveModel,
+      serverGroqConf.defaultModel,
+      ...GROQ_RELIABLE_MODELS
     ].filter(Boolean).filter((m, i, arr) => arr.indexOf(m) === i);
+
+    let lastGroqError = '';
+    let lastGroqStatus = 0;
 
     if (groqKey && groqKey.trim()) {
       for (const m of candidateModels) {
@@ -2305,6 +2405,17 @@ app.post('/api/groq-chat', async (req, res) => {
             const completionTokens = data?.usage?.completion_tokens || 0;
             const totalTokens = data?.usage?.total_tokens || (promptTokens + completionTokens);
 
+            if (remTokens || limTokens) {
+              latestGroqQuotaHeader = {
+                remainingTokens: remTokens,
+                limitTokens: limTokens,
+                resetTokens: resReset || '1m',
+                remainingRequests: remReqs,
+                limitRequests: limReqs,
+                lastUpdated: new Date().toISOString()
+              };
+            }
+
             addGroqServerLog({
               model: m,
               promptTokens,
@@ -2320,39 +2431,62 @@ app.post('/api/groq-chat', async (req, res) => {
               source: 'server_proxy'
             });
 
-            // Persist real token telemetry to Supabase ai_usage table
+            // Persist real token telemetry to ai_usage table
             try {
-              await supabase.from('ai_usage').insert({
-                provider: 'groq',
-                feature: 'groq_chat',
-                prompt_tokens: promptTokens,
-                completion_tokens: completionTokens,
-                total_tokens: totalTokens,
-                created_at: new Date().toISOString()
-              });
+              if (pgPool) {
+                await pgPool.query(
+                  `INSERT INTO public.ai_usage (provider, feature, prompt_tokens, completion_tokens, created_at)
+                   VALUES ('groq', 'groq_chat', $1, $2, NOW())`,
+                  [promptTokens, completionTokens]
+                );
+              } else {
+                await supabase.from('ai_usage').insert({
+                  provider: 'groq',
+                  feature: 'groq_chat',
+                  prompt_tokens: promptTokens,
+                  completion_tokens: completionTokens,
+                  total_tokens: totalTokens,
+                  created_at: new Date().toISOString()
+                });
+              }
             } catch (usageErr) {
               console.warn('[ai_usage persist notice]:', usageErr);
             }
 
+            data.model = data.model || m;
             data._telemetry = {
               remainingTokens: remTokens,
               limitTokens: limTokens,
               resetTokens: resReset,
               remainingRequests: remReqs,
-              latencyMs
+              latencyMs,
+              usedModel: m,
+              keySource: serverGroqConf.source
             };
 
             return res.json(data);
           }
-        } catch (groqErr) {
+
+          lastGroqStatus = response.status;
+          const errBody = await response.json().catch(() => ({}));
+          lastGroqError = errBody?.error?.message || `Groq HTTP ${response.status}`;
+
+          // Do not keep trying fallback models if the API key itself is invalid/unauthorized
+          if (response.status === 401 || response.status === 403) {
+            break;
+          }
+        } catch (groqErr: any) {
+          lastGroqError = groqErr?.message || String(groqErr);
           console.warn(`Groq server call failed on model ${m}:`, groqErr);
         }
       }
+    } else {
+      lastGroqError = 'No Groq API key configured on server or in request.';
     }
 
     // Fallback 1: Gemini API
     const geminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-    if (geminiKey) {
+    if (geminiKey && !requireLiveAi) {
       try {
         const prompt = messages.map((m: any) => `${m.role.toUpperCase()}: ${m.content}`).join('\n');
         const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`, {
@@ -2369,7 +2503,8 @@ app.post('/api/groq-chat', async (req, res) => {
           if (text) {
             return res.json({
               choices: [{ message: { role: 'assistant', content: text } }],
-              usage: { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 }
+              usage: { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 },
+              provider: 'gemini-fallback'
             });
           }
         }
@@ -2378,7 +2513,25 @@ app.post('/api/groq-chat', async (req, res) => {
       }
     }
 
-    // Fallback 2: Intelligent Local AI Logic Engine
+    addGroqServerLog({
+      model: effectiveModel || 'groq-unavailable',
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      latencyMs: Date.now() - startTime,
+      status: 'error',
+      source: 'server_proxy'
+    });
+
+    if (requireLiveAi) {
+      return res.status(lastGroqStatus === 401 || lastGroqStatus === 403 ? 401 : 502).json({
+        success: false,
+        isFallback: true,
+        error: lastGroqError || 'Live Groq AI request failed. Check your Groq API key and selected model.'
+      });
+    }
+
+    // Fallback 2: Intelligent Local AI Logic Engine (for student graceful degradation only)
     const lastUserMsg = (messages.filter((m: any) => m.role === 'user').pop()?.content || '').toLowerCase();
     let fallbackReply = "As your AI Scholar Assistant, I've analyzed your question. Focus on mastering key UTME concepts, reviewing past question patterns, and maintaining a timed practice routine for peak performance.";
 
@@ -2390,19 +2543,11 @@ app.post('/api/groq-chat', async (req, res) => {
       fallbackReply = "Based on your study metrics, here is a recommended daily plan:\n- **Phase 1 (Speed Audit)**: 15-minute daily timed drills on weak topics.\n- **Phase 2 (Concept Drill)**: Review syllabus explanations for missed questions.\n- **Phase 3 (Full Mock)**: Weekly 4-subject CBT simulation to build exam stamina.";
     }
 
-    addGroqServerLog({
-      model: 'fallback-engine',
-      promptTokens: 50,
-      completionTokens: 100,
-      totalTokens: 150,
-      latencyMs: Date.now() - startTime,
-      status: 'success',
-      source: 'server_proxy'
-    });
-
     return res.json({
       choices: [{ message: { role: 'assistant', content: fallbackReply } }],
-      usage: { prompt_tokens: 50, completion_tokens: 100, total_tokens: 150 }
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      isFallback: true,
+      fallbackReason: lastGroqError || 'Groq upstream unavailable'
     });
   } catch (globalErr: any) {
     console.error('CRITICAL: Unexpected internal server error in /api/groq-chat:', globalErr);
@@ -2468,26 +2613,8 @@ app.post('/api/groq-telemetry/log', async (req, res) => {
 // Endpoint to fetch real-time Groq API usage telemetry & server logs
 app.get('/api/groq-telemetry', async (req, res) => {
   try {
-    const customGroqKey = req.headers['x-groq-key'] as string;
-    let groqKey = customGroqKey || process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
-
-    if (!groqKey) {
-      try {
-        const { data: dbKeys } = await supabase
-          .from('admin_settings')
-          .select('setting_value')
-          .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
-        if (dbKeys) {
-          for (const row of dbKeys) {
-            const k = row.setting_value?.groq || row.setting_value?.groq_key || row.setting_value?.groq?.apiKey;
-            if (typeof k === 'string' && k.trim().length > 10) {
-              groqKey = k.trim();
-              break;
-            }
-          }
-        }
-      } catch (_) {}
-    }
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
 
     // Refresh live quota headers via a 1-token test probe to chat/completions if not recently updated
     const isQuotaStale = !latestGroqQuotaHeader.lastUpdated || (Date.now() - new Date(latestGroqQuotaHeader.lastUpdated).getTime() > 120000);
@@ -2500,7 +2627,7 @@ app.get('/api/groq-telemetry', async (req, res) => {
             'Authorization': `Bearer ${groqKey.trim()}`
           },
           body: JSON.stringify({
-            model: 'openai/gpt-oss-120b',
+            model: serverGroqConf.defaultModel || 'llama-3.1-8b-instant',
             messages: [{ role: 'user', content: '1' }],
             max_tokens: 1
           }),
@@ -2935,22 +3062,9 @@ app.get('/api/admin/ai-usage-raw-logs', verifyAdminToken, async (req, res) => {
 app.post('/api/admin/ai-usage-diagnostics/simulate', verifyAdminToken, async (req, res) => {
   try {
     const testPrompt = req.body?.prompt || 'Generate a concise, 1-sentence JAMB Physics tip on Newton’s second law of motion with a key formula.';
-    const model = req.body?.model || 'openai/gpt-oss-120b';
-    
-    // Resolve Groq API Key
-    let key = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
-    if (!key && pgPool) {
-      try {
-        const sysConf = await pgPool.query("SELECT setting_value FROM public.admin_settings WHERE setting_key = 'system_config'");
-        key = sysConf.rows[0]?.setting_value?.groq?.apiKey;
-      } catch (_) {}
-    }
-    if (!key && pgPool) {
-      try {
-        const dbKey = await pgPool.query("SELECT setting_value FROM public.admin_settings WHERE setting_key = 'ai_api_keys'");
-        key = dbKey.rows[0]?.setting_value?.groq || dbKey.rows[0]?.setting_value?.apiKey;
-      } catch (_) {}
-    }
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const model = normalizeGroqModel(req.body?.model, serverGroqConf.defaultModel);
+    const key = serverGroqConf.apiKey;
 
     if (!key) {
       return res.status(400).json({ success: false, error: 'No Groq API Key configured in admin settings or environment.' });
@@ -3212,7 +3326,8 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid or expired 6-digit OTP code.' });
     }
 
-    // 3. Attempt direct user password update in Supabase Auth if service role or admin credentials exist
+    // 3. Attempt direct user password update in Supabase Auth if service role credentials exist
+    let authPasswordUpdated = false;
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SERVICE_ROLE_KEY;
     if (serviceKey && newPassword) {
       try {
@@ -3220,27 +3335,36 @@ app.post('/api/auth/verify-otp', async (req, res) => {
         const { data: userListData } = await adminAuthClient.auth.admin.listUsers();
         const targetUser = userListData?.users?.find(u => u.email?.toLowerCase() === cleanEmail);
         if (targetUser) {
-          await adminAuthClient.auth.admin.updateUserById(targetUser.id, { password: newPassword });
-          console.log(`[OTP VERIFY] Password successfully updated for user ${cleanEmail} (${targetUser.id})`);
+          const { error: updErr } = await adminAuthClient.auth.admin.updateUserById(targetUser.id, { password: newPassword });
+          if (!updErr) {
+            authPasswordUpdated = true;
+            console.log(`[OTP VERIFY] Password successfully updated for user ${cleanEmail} (${targetUser.id})`);
+          }
         }
       } catch (adminPassErr: any) {
         console.warn('[Admin password update notice]:', adminPassErr.message);
       }
     }
 
-    // 4. Log successful OTP reset
+    // 4. Log successful OTP verification
     try {
       await supabase.from('activity_logs').insert({
         activity_type: 'password_reset_otp',
-        action: `Password reset verified for ${cleanEmail}`,
-        metadata: { details: `Account password was successfully updated via email OTP verification` },
+        action: `Password reset OTP verified for ${cleanEmail}`,
+        metadata: {
+          details: `OTP verified for ${cleanEmail}`,
+          authPasswordUpdated
+        },
         created_at: new Date().toISOString()
       });
     } catch (_) {}
 
     return res.json({
       success: true,
-      message: 'OTP verified successfully. Your password has been updated!'
+      authPasswordUpdated,
+      message: authPasswordUpdated
+        ? 'OTP verified successfully. Your password has been updated!'
+        : 'OTP verified. Please check your inbox for the confirmation link to complete your password update.'
     });
   } catch (err: any) {
     console.error('[OTP VERIFY ERROR]', err);
@@ -3258,7 +3382,7 @@ app.get('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
     const configs: any = {
       groq: {
         apiKey: process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY || '',
-        defaultModel: 'openai/gpt-oss-120b',
+        defaultModel: 'llama-3.3-70b-versatile',
         monthlyTokenLimit: 5000000
       },
       smtp: {
@@ -3282,39 +3406,61 @@ app.get('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
       }
     };
 
-    // 1. Read from authoritative admin_settings table
+    const applySettingRow = (key: string, val: any) => {
+      if (!val || typeof val !== 'object') return;
+      if (key === 'system_config') {
+        if (val.groq) {
+          configs.groq = { ...configs.groq, ...val.groq };
+          configs.groq.defaultModel = normalizeGroqModel(configs.groq.defaultModel);
+        }
+        if (val.smtp) configs.smtp = { ...configs.smtp, ...val.smtp };
+        if (val.platform) configs.platform = { ...configs.platform, ...val.platform };
+      }
+      if (key === 'ai_api_keys' || key === 'ai_api_settings') {
+        const creds = extractGroqCredentialsFromValue(val);
+        if (creds.apiKey && !configs.groq.apiKey) configs.groq.apiKey = creds.apiKey;
+        if (creds.defaultModel) configs.groq.defaultModel = creds.defaultModel;
+      }
+      if (key === 'api_keys') {
+        if (val.smtp_host) configs.smtp.host = val.smtp_host;
+        if (val.smtp_port) configs.smtp.port = Number(val.smtp_port) || 587;
+        if (val.smtp_user) configs.smtp.user = val.smtp_user;
+        if (val.smtp_pass && !configs.smtp.pass) configs.smtp.pass = val.smtp_pass;
+        if (val.smtp_from) configs.smtp.from = val.smtp_from;
+        const creds = extractGroqCredentialsFromValue(val);
+        if (creds.apiKey && !configs.groq.apiKey) configs.groq.apiKey = creds.apiKey;
+      }
+      if (key === 'maintenance_mode') {
+        configs.platform.maintenanceMode = !!val.enabled;
+        if (val.message) configs.platform.maintenanceMessage = val.message;
+      }
+      if (key === 'feature_toggles') {
+        configs.platform.cbtEnabled = val.cbt_enabled !== false;
+        configs.platform.tournamentsEnabled = val.tournaments_enabled !== false;
+        configs.platform.studyRoomsEnabled = val.study_rooms_enabled !== false;
+      }
+    };
+
+    // 1. Read via getStoredSetting (Postgres -> Supabase -> local JSON store)
+    for (const k of ['system_config', 'ai_api_keys', 'api_keys', 'maintenance_mode', 'feature_toggles']) {
+      try {
+        const val = await getStoredSetting(k);
+        applySettingRow(k, val);
+      } catch (_) {}
+    }
+
+    // 2. Supplement with Supabase direct read if any rows were not yet cached
     try {
-      const { data: adminSettings } = await supabase.from('admin_settings').select('*');
+      const { data: adminSettings } = await supabase.from('admin_settings').select('setting_key, setting_value');
       if (adminSettings && adminSettings.length > 0) {
-        adminSettings.forEach((row: any) => {
-          if (row.setting_key === 'system_config' && row.setting_value) {
-            if (row.setting_value.groq) configs.groq = { ...configs.groq, ...row.setting_value.groq };
-            if (row.setting_value.smtp) configs.smtp = { ...configs.smtp, ...row.setting_value.smtp };
-            if (row.setting_value.platform) configs.platform = { ...configs.platform, ...row.setting_value.platform };
-          }
-          if (row.setting_key === 'ai_api_keys' && row.setting_value) {
-            if (row.setting_value.groq && !configs.groq.apiKey) configs.groq.apiKey = row.setting_value.groq;
-          }
-          if (row.setting_key === 'api_keys' && row.setting_value) {
-            const v = row.setting_value;
-            if (v.smtp_host) configs.smtp.host = v.smtp_host;
-            if (v.smtp_port) configs.smtp.port = Number(v.smtp_port) || 587;
-            if (v.smtp_user) configs.smtp.user = v.smtp_user;
-            if (v.smtp_pass && !configs.smtp.pass) configs.smtp.pass = v.smtp_pass;
-            if (v.smtp_from) configs.smtp.from = v.smtp_from;
-          }
-          if (row.setting_key === 'maintenance_mode' && row.setting_value) {
-            configs.platform.maintenanceMode = !!row.setting_value.enabled;
-            if (row.setting_value.message) configs.platform.maintenanceMessage = row.setting_value.message;
-          }
-          if (row.setting_key === 'feature_toggles' && row.setting_value) {
-            configs.platform.cbtEnabled = row.setting_value.cbt_enabled !== false;
-            configs.platform.tournamentsEnabled = row.setting_value.tournaments_enabled !== false;
-            configs.platform.studyRoomsEnabled = row.setting_value.study_rooms_enabled !== false;
-          }
-        });
+        adminSettings.forEach((row: any) => applySettingRow(row.setting_key, row.setting_value));
       }
     } catch (_) {}
+
+    const serverConf = await resolveServerGroqConfig(req);
+    if (!configs.groq.apiKey && serverConf.apiKey) {
+      configs.groq.apiKey = serverConf.apiKey;
+    }
 
     return res.json({ success: true, configs });
   } catch (err: any) {
@@ -3326,11 +3472,23 @@ app.get('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
 app.post('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
   try {
     const { groq, smtp, platform } = req.body;
+    const prevConf = await getStoredSetting('system_config', {});
+    const normalizedGroq = groq ? {
+      ...(typeof prevConf?.groq === 'object' ? prevConf.groq : {}),
+      ...groq,
+      apiKey: typeof groq.apiKey === 'string' ? groq.apiKey.trim() : (prevConf?.groq?.apiKey || ''),
+      defaultModel: normalizeGroqModel(groq.defaultModel || prevConf?.groq?.defaultModel)
+    } : prevConf?.groq;
 
-    // 1. Update in-memory runtime caches immediately
-    if (groq && groq.apiKey) {
-      process.env.GROQ_API_KEY = groq.apiKey.trim();
-      await setStoredSetting('ai_api_keys', { groq: groq.apiKey.trim(), default_model: groq.defaultModel || 'openai/gpt-oss-120b' });
+    // 1. Update in-memory runtime caches immediately & persist via setStoredSetting (Postgres + Supabase + disk)
+    if (normalizedGroq) {
+      if (normalizedGroq.apiKey) {
+        process.env.GROQ_API_KEY = normalizedGroq.apiKey;
+      }
+      await setStoredSetting('ai_api_keys', {
+        groq: normalizedGroq.apiKey || '',
+        default_model: normalizedGroq.defaultModel || 'llama-3.3-70b-versatile'
+      });
     }
 
     if (smtp && smtp.host) {
@@ -3348,70 +3506,33 @@ app.post('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
         smtp_pass: smtp.pass,
         smtp_from: smtp.from,
         smtp_secure: smtp.secure,
-        groq: groq?.apiKey || process.env.GROQ_API_KEY || ''
+        groq: normalizedGroq?.apiKey || process.env.GROQ_API_KEY || ''
       });
     }
 
-    await setStoredSetting('system_config', { groq, smtp, platform });
-
-    // 2. Persist to authoritative admin_settings table
-    try {
-      const adminInserts = [];
-      if (groq) {
-        adminInserts.push({
-          setting_key: 'ai_api_keys',
-          setting_value: { groq: groq.apiKey, default_model: groq.defaultModel },
-          updated_at: new Date().toISOString()
-        });
-      }
-      if (smtp) {
-        adminInserts.push({
-          setting_key: 'api_keys',
-          setting_value: {
-            smtp_host: smtp.host,
-            smtp_port: smtp.port,
-            smtp_user: smtp.user,
-            smtp_pass: smtp.pass,
-            smtp_from: smtp.from,
-            smtp_secure: smtp.secure
-          },
-          updated_at: new Date().toISOString()
-        });
-      }
-      if (platform) {
-        adminInserts.push({
-          setting_key: 'maintenance_mode',
-          setting_value: {
-            enabled: platform.maintenanceMode,
-            message: platform.maintenanceMessage
-          },
-          updated_at: new Date().toISOString()
-        });
-        adminInserts.push({
-          setting_key: 'feature_toggles',
-          setting_value: {
-            cbt_enabled: platform.cbtEnabled,
-            tournaments_enabled: platform.tournamentsEnabled,
-            study_rooms_enabled: platform.studyRoomsEnabled
-          },
-          updated_at: new Date().toISOString()
-        });
-      }
-
-      adminInserts.push({
-        setting_key: 'system_config',
-        setting_value: { groq, smtp, platform },
-        updated_at: new Date().toISOString()
+    if (platform) {
+      await setStoredSetting('maintenance_mode', {
+        enabled: !!platform.maintenanceMode,
+        message: platform.maintenanceMessage || 'We are currently undergoing scheduled maintenance.'
       });
-
-      if (adminInserts.length > 0) {
-        await supabase.from('admin_settings').upsert(adminInserts, { onConflict: 'setting_key' });
-      }
-    } catch (adminErr) {
-      console.warn('[admin_settings Save Notice]', adminErr);
+      await setStoredSetting('feature_toggles', {
+        cbt_enabled: platform.cbtEnabled !== false,
+        tournaments_enabled: platform.tournamentsEnabled !== false,
+        study_rooms_enabled: platform.studyRoomsEnabled !== false
+      });
     }
 
-    return res.json({ success: true, message: 'All system configurations saved and applied in real-time!' });
+    await setStoredSetting('system_config', {
+      groq: normalizedGroq,
+      smtp: smtp || prevConf?.smtp,
+      platform: platform || prevConf?.platform
+    });
+
+    return res.json({
+      success: true,
+      configs: { groq: normalizedGroq, smtp: smtp || prevConf?.smtp, platform: platform || prevConf?.platform },
+      message: 'All system configurations saved and applied in real-time!'
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to save system configurations.' });
   }
@@ -3489,25 +3610,8 @@ app.post('/api/cbt/ai-mock-generate-questions', async (req, res) => {
     const mockConfig = await getStoredSetting('ai_mock_config', DEFAULT_AI_MOCK_CONFIG);
     const customPrompt = mockConfig?.customPromptInstructions || 'Generate authentic JAMB UTME style multiple choice questions.';
     
-    // Resolve Groq or Gemini key
-    let groqKey = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
-    if (!groqKey) {
-      try {
-        const { data: dbKeys } = await supabase
-          .from('admin_settings')
-          .select('setting_key, setting_value')
-          .in('setting_key', ['ai_api_keys', 'system_config']);
-        if (dbKeys) {
-          for (const row of dbKeys) {
-            const val = row.setting_value?.apiKey || row.setting_value?.groq || row.setting_value?.groq?.apiKey;
-            if (typeof val === 'string' && val.trim().length > 10) {
-              groqKey = val.trim();
-              break;
-            }
-          }
-        }
-      } catch (_) {}
-    }
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
 
     if (!groqKey) {
       return res.status(200).json({
@@ -3518,7 +3622,7 @@ app.post('/api/cbt/ai-mock-generate-questions', async (req, res) => {
     }
 
     const safeCount = Math.min(Math.max(1, Number(count) || 5), 15);
-    const model = mockConfig?.aiModel || 'llama-3.3-70b-versatile';
+    const model = normalizeGroqModel(mockConfig?.aiModel, serverGroqConf.defaultModel);
     const weakContext = Array.isArray(weakTopics) && weakTopics.length > 0 
       ? `Focus specifically on these weak topics: ${weakTopics.slice(0, 3).join(', ')}.` 
       : '';
@@ -3617,41 +3721,89 @@ Each object must match this schema:
 app.post('/api/admin/test-groq', verifyAdminToken, async (req, res) => {
   const startTime = Date.now();
   try {
-    const { apiKey, model = 'openai/gpt-oss-120b' } = req.body;
-    const keyToTest = (apiKey || process.env.GROQ_API_KEY || '').trim();
+    const { apiKey, model } = req.body || {};
+    const serverConf = await resolveServerGroqConfig(req);
+    const keyToTest = (isValidGroqKeyCandidate(apiKey) ? apiKey.trim().replace(/^["']|["']$/g, '').trim() : serverConf.apiKey);
+    const keySource = isValidGroqKeyCandidate(apiKey) ? 'provided_input' : serverConf.source;
 
     if (!keyToTest) {
       return res.status(400).json({ success: false, message: 'GROQ API key is required for testing.' });
     }
 
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${keyToTest}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'Say OK' }],
-        max_tokens: 5
-      })
-    });
+    const preferredModel = normalizeGroqModel(model, serverConf.defaultModel);
+    const modelsToTry = [preferredModel, ...GROQ_RELIABLE_MODELS]
+      .filter(Boolean)
+      .filter((m, idx, arr) => arr.indexOf(m) === idx);
 
-    const latencyMs = Date.now() - startTime;
+    let lastStatus = 0;
+    let lastError = '';
 
-    if (response.ok) {
-      return res.json({
-        success: true,
-        latencyMs,
-        message: `GROQ API Connection Successful! Latency: ${latencyMs}ms on model ${model}.`
-      });
+    for (const candidateModel of modelsToTry) {
+      try {
+        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${keyToTest}`
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            messages: [{ role: 'user', content: 'Say OK' }],
+            max_tokens: 5
+          })
+        });
+
+        const latencyMs = Date.now() - startTime;
+        const remTokens = response.headers.get('x-ratelimit-remaining-tokens') || response.headers.get('x-ratelimit-remaining-tokens-minute');
+        const limTokens = response.headers.get('x-ratelimit-limit-tokens') || response.headers.get('x-ratelimit-limit-tokens-minute');
+
+        if (response.ok) {
+          if (remTokens || limTokens) {
+            latestGroqQuotaHeader = {
+              remainingTokens: remTokens,
+              limitTokens: limTokens,
+              resetTokens: response.headers.get('x-ratelimit-reset-tokens') || '1m',
+              remainingRequests: response.headers.get('x-ratelimit-remaining-requests'),
+              limitRequests: response.headers.get('x-ratelimit-limit-requests'),
+              lastUpdated: new Date().toISOString()
+            };
+          }
+          addGroqServerLog({
+            model: candidateModel,
+            promptTokens: 5,
+            completionTokens: 2,
+            totalTokens: 7,
+            latencyMs,
+            status: 'success',
+            remainingTokens: remTokens || undefined,
+            limitTokens: limTokens || undefined,
+            source: 'server_proxy'
+          });
+          return res.json({
+            success: true,
+            latencyMs,
+            testedModel: candidateModel,
+            keySource,
+            message: `GROQ API Connection Successful! Latency: ${latencyMs}ms on model ${candidateModel}.`
+          });
+        }
+
+        lastStatus = response.status;
+        const errJson = await response.json().catch(() => ({}));
+        lastError = errJson?.error?.message || `GROQ API rejected request with HTTP status ${response.status}.`;
+        if (response.status === 401 || response.status === 403) {
+          break;
+        }
+      } catch (modelErr: any) {
+        lastError = modelErr?.message || 'Network error connecting to GROQ API servers.';
+      }
     }
 
-    const errJson = await response.json().catch(() => ({}));
     return res.status(200).json({
       success: false,
-      latencyMs,
-      message: errJson?.error?.message || `GROQ API rejected request with HTTP status ${response.status}.`
+      status: lastStatus || 502,
+      latencyMs: Date.now() - startTime,
+      message: lastError || 'Failed to verify GROQ API key across available models.'
     });
   } catch (err: any) {
     return res.status(200).json({
@@ -4106,8 +4258,9 @@ Output strictly raw JSON without markdown code fences or conversational greeting
     let rawOutput = '';
     let parsedJson: any[] = [];
 
-    // Call Groq API via server if GROQ_API_KEY available
-    const groqKey = process.env.GROQ_API_KEY;
+    // Call Groq API via server if configured in DB or env
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
     if (groqKey) {
       const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
@@ -4116,7 +4269,7 @@ Output strictly raw JSON without markdown code fences or conversational greeting
           'Authorization': `Bearer ${groqKey}`
         },
         body: JSON.stringify({
-          model: 'openai/gpt-oss-120b',
+          model: serverGroqConf.defaultModel || 'llama-3.3-70b-versatile',
           messages: [
             { role: 'system', content: 'You are the official Scholars Resort CBT Bank Academic Engine. Output only valid JSON arrays.' },
             { role: 'user', content: prompt }
@@ -4785,7 +4938,10 @@ app.post('/api/admin/tournaments/delete', verifyAdminToken, async (req, res) => 
 });
 
 // API Route: Public Get Tournaments (Merged from DB & Settings Backup)
-app.get(['/api/tournaments', '/tournaments'], async (req, res) => {
+app.get(['/api/tournaments', '/tournaments'], async (req, res, next) => {
+  if (!req.path.startsWith('/api') && req.headers.accept?.includes('text/html')) {
+    return next();
+  }
   try {
     const listMap = new Map<string, any>();
 
@@ -5056,6 +5212,9 @@ app.get(['/api/tournaments/prize-claims', '/tournaments/prize-claims'], async (r
 
 // API Route: Public Get Single Tournament by ID (UUID or Legacy ID)
 app.get(['/api/tournaments/:id', '/tournaments/:id'], async (req, res, next) => {
+  if (!req.path.startsWith('/api') && req.headers.accept?.includes('text/html')) {
+    return next();
+  }
   try {
     const targetId = req.params.id;
     if (['my-registrations', 'prize-claims', 'worker', 'schedule-reminder', 'trigger-scheduled-reminders', 'leaderboard', 'register', 'submit-score', 'prize-claim'].includes(targetId)) {
@@ -6601,9 +6760,24 @@ async function setStoredSetting(key: string, value: any) {
   }
 }
 
+const SENSITIVE_SETTING_KEYS = new Set([
+  'ai_api_keys',
+  'api_keys',
+  'system_config',
+  'payment_keys',
+  'ai_api_settings',
+  'smtp_config'
+]);
+
 // GET /api/settings/:key
 app.get('/api/settings/:key', async (req, res) => {
   const { key } = req.params;
+  if (SENSITIVE_SETTING_KEYS.has(key)) {
+    return verifyAdminToken(req, res, async () => {
+      const value = await getStoredSetting(key);
+      return res.json({ success: true, key, value });
+    });
+  }
   const value = await getStoredSetting(key);
   return res.json({ success: true, key, value });
 });
@@ -6614,6 +6788,10 @@ app.post('/api/settings/:key', verifyAdminToken, async (req, res) => {
     const { key } = req.params;
     const value = req.body?.value !== undefined ? req.body.value : req.body;
     await setStoredSetting(key, value);
+    if (key === 'ai_api_keys' || key === 'api_keys' || key === 'system_config') {
+      const creds = extractGroqCredentialsFromValue(value);
+      if (creds.apiKey) process.env.GROQ_API_KEY = creds.apiKey;
+    }
     return res.json({ success: true, key, value });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -6626,7 +6804,120 @@ app.post('/api/admin/settings', verifyAdminToken, async (req, res) => {
   const targetValue = setting_value !== undefined ? setting_value : value;
   if (!targetKey) return res.status(400).json({ success: false, error: 'Setting key is required' });
   await setStoredSetting(targetKey, targetValue);
+  if (targetKey === 'ai_api_keys' || targetKey === 'api_keys' || targetKey === 'system_config') {
+    const creds = extractGroqCredentialsFromValue(targetValue);
+    if (creds.apiKey) process.env.GROQ_API_KEY = creds.apiKey;
+  }
   return res.json({ success: true, key: targetKey, value: targetValue });
+});
+
+// GET /api/pricing/status — Live pricing + First-N-Users (e.g., First 20 @ ₦500) early-bird calculation
+app.get('/api/pricing/status', async (_req, res) => {
+  const DEFAULT_PRICING_STATUS = {
+    price: 3000,
+    originalPrice: 5000,
+    planName: 'One-Time Full Access',
+    planDescription: 'Lifetime Full Exam Access',
+    badge: '₦3,000 One-Time Lifetime Fee',
+    bankName: 'Moniepoint MCB',
+    accountNumber: '9032517376',
+    accountName: 'Olamide Olanrewaju Abdulmuiz',
+    earlyBirdEnabled: true,
+    earlyBirdPrice: 500,
+    earlyBirdLimit: 20,
+    earlyBirdLabel: 'First 20 Scholars Launch Promo',
+  };
+
+  try {
+    const stored = (await getStoredSetting('platform_pricing')) || {};
+    const merged = {
+      ...DEFAULT_PRICING_STATUS,
+      ...stored,
+      price: Number(stored.price ?? DEFAULT_PRICING_STATUS.price),
+      originalPrice: Number(stored.originalPrice ?? DEFAULT_PRICING_STATUS.originalPrice),
+      earlyBirdEnabled: stored.earlyBirdEnabled !== undefined ? Boolean(stored.earlyBirdEnabled) : true,
+      earlyBirdPrice: Number(stored.earlyBirdPrice ?? DEFAULT_PRICING_STATUS.earlyBirdPrice),
+      earlyBirdLimit: Math.max(1, Number(stored.earlyBirdLimit ?? DEFAULT_PRICING_STATUS.earlyBirdLimit)),
+      earlyBirdLabel: stored.earlyBirdLabel || DEFAULT_PRICING_STATUS.earlyBirdLabel,
+    };
+
+    // Count paid non-admin students accurately across Postgres/Supabase + approved manual payments
+    const paidUserIds = new Set<string>();
+    const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+
+    try {
+      const pgRes = await queryPostgres(
+        `SELECT id, email, role FROM public.profiles WHERE has_paid = true`,
+        []
+      );
+      if (pgRes?.rows) {
+        pgRes.rows.forEach((r: any) => {
+          const role = String(r.role || '').toLowerCase();
+          const email = String(r.email || '').toLowerCase().trim();
+          if (role !== 'admin' && role !== 'super_admin' && role !== 'superadmin' && !AUTHORIZED_ADMIN_EMAILS.includes(email)) {
+            paidUserIds.add(String(r.id));
+          }
+        });
+      }
+    } catch {
+      try {
+        const { data: paidProfs } = await supabase
+          .from('profiles')
+          .select('id, email, role')
+          .eq('has_paid', true);
+        (paidProfs || []).forEach((r: any) => {
+          const role = String(r.role || '').toLowerCase();
+          const email = String(r.email || '').toLowerCase().trim();
+          if (role !== 'admin' && role !== 'super_admin' && role !== 'superadmin' && !AUTHORIZED_ADMIN_EMAILS.includes(email)) {
+            paidUserIds.add(String(r.id));
+          }
+        });
+      } catch {}
+    }
+
+    // Also include approved manual_payments in case profile sync lagged
+    try {
+      const { data: approvedMP } = await supabase
+        .from('manual_payments')
+        .select('user_id')
+        .eq('status', 'approved');
+      (approvedMP || []).forEach((m: any) => {
+        if (m.user_id) paidUserIds.add(String(m.user_id));
+      });
+    } catch {}
+
+    getLocalManualPayments()
+      .filter((m) => m.status === 'approved' && m.user_id)
+      .forEach((m) => paidUserIds.add(String(m.user_id)));
+
+    const paidUsersCount = paidUserIds.size;
+    const earlyBirdActive = merged.earlyBirdEnabled && paidUsersCount < merged.earlyBirdLimit;
+    const slotsRemaining = merged.earlyBirdEnabled ? Math.max(0, merged.earlyBirdLimit - paidUsersCount) : 0;
+    const effectivePrice = earlyBirdActive ? merged.earlyBirdPrice : merged.price;
+
+    return res.json({
+      success: true,
+      pricing: {
+        ...merged,
+        paidUsersCount,
+        earlyBirdActive,
+        slotsRemaining,
+        effectivePrice,
+      }
+    });
+  } catch (err: any) {
+    return res.status(200).json({
+      success: true,
+      pricing: {
+        ...DEFAULT_PRICING_STATUS,
+        paidUsersCount: 0,
+        earlyBirdActive: true,
+        slotsRemaining: 20,
+        effectivePrice: 500,
+      },
+      fallbackWarning: err?.message
+    });
+  }
 });
 
 // API Route: AI Batch Enrich Questions (Real Groq AI Inference, Syllabus Grounding & Live Telemetry)
@@ -6638,24 +6929,8 @@ app.post('/api/admin/ai-batch-enrich', verifyAdminToken, async (req, res) => {
     }
 
     // 1. Resolve active Groq API Key
-    let groqKey = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
-    if (!groqKey || groqKey.trim().length < 10) {
-      try {
-        const { data: dbKeys } = await supabase
-          .from('admin_settings')
-          .select('setting_key, setting_value')
-          .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
-        if (dbKeys) {
-          for (const row of dbKeys) {
-            const k = row.setting_value?.groq || row.setting_value?.apiKey || row.setting_value?.groq?.apiKey;
-            if (typeof k === 'string' && k.trim().length > 10) {
-              groqKey = k.trim();
-              break;
-            }
-          }
-        }
-      } catch (_) {}
-    }
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
 
     // 2. Fetch canonical subjects and topics for foreign key integrity
     let dbSubjects: Array<{ id: string; name: string }> = [];
@@ -6825,17 +7100,15 @@ Respond STRICTLY in valid JSON format:
             `3. **Verification**: Analysis of alternative distractors shows that they contradict the underlying principles or introduce mathematical discrepancies. Therefore, Option (${ans}) is confirmed accurate.`;
         }
 
-        // Foreign key mapping: Subject
+        // Foreign key mapping: Subject (never blindly default to dbSubjects[0] which corrupts subjects)
         let finalSubjectId = item.subject_id;
         const validSubjectExists = dbSubjects.some(s => s.id === finalSubjectId);
         if (!validSubjectExists) {
           if (aiOutput?.subject_name) {
-            const matchedSub = dbSubjects.find(s => s.name.toLowerCase().includes(aiOutput.subject_name!.toLowerCase()));
+            const normAiSub = normalizeCanonicalSubjectNameServer(aiOutput.subject_name);
+            const matchedSub = dbSubjects.find(s => normalizeCanonicalSubjectNameServer(s.name) === normAiSub)
+              || dbSubjects.find(s => s.name.toLowerCase() === aiOutput.subject_name!.trim().toLowerCase());
             if (matchedSub) finalSubjectId = matchedSub.id;
-          }
-          if (!finalSubjectId && dbSubjects.length > 0) {
-            // Default to first subject if completely missing
-            finalSubjectId = dbSubjects[0].id;
           }
         }
 
@@ -6917,9 +7190,10 @@ app.post('/api/admin/generate-novel-questions', verifyAdminToken, async (req, re
     const count = Math.min(25, Math.max(1, Number(questionCount) || 5));
 
     // 1. Resolve active Groq or Gemini API Key
-    let groqKey = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
     let geminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-    if ((!groqKey || groqKey.trim().length < 10) || (!geminiKey || geminiKey.trim().length < 10)) {
+    if (!geminiKey || geminiKey.trim().length < 10) {
       try {
         const { data: dbKeys } = await supabase
           .from('admin_settings')
@@ -6927,10 +7201,6 @@ app.post('/api/admin/generate-novel-questions', verifyAdminToken, async (req, re
           .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
         if (dbKeys) {
           for (const row of dbKeys) {
-            const k = row.setting_value?.groq || row.setting_value?.apiKey || row.setting_value?.groq?.apiKey;
-            if (typeof k === 'string' && k.trim().length > 10 && !groqKey) {
-              groqKey = k.trim();
-            }
             const gk = row.setting_value?.gemini || row.setting_value?.geminiApiKey;
             if (typeof gk === 'string' && gk.trim().length > 10 && !geminiKey) {
               geminiKey = gk.trim();
@@ -6967,7 +7237,7 @@ Respond STRICTLY with valid JSON. Do not include markdown codeblocks or conversa
 }`;
 
     if (groqKey && groqKey.trim().length > 10) {
-      const groqModels = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile'];
+      const groqModels = [serverGroqConf.defaultModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3-32b', 'openai/gpt-oss-20b'].filter((m, i, a) => m && a.indexOf(m) === i);
       for (const m of groqModels) {
         try {
           const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -9103,7 +9373,8 @@ app.post('/api/admin/ocr-extract', verifyAdminToken, async (req, res) => {
     }
 
     const geminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-    const groqKey = process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY;
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
 
     let extractedQuestions: any[] = [];
     let processingProvider = 'none';
@@ -9187,8 +9458,8 @@ Return ONLY a STRICT JSON array of objects with NO markdown formatting outside t
       }
     }
 
-    // Strategy 2: Groq Vision / LLM API Fallback
-    if (extractedQuestions.length === 0) {
+    // Strategy 2: Groq LLM API Fallback
+    if (extractedQuestions.length === 0 && groqKey) {
       try {
         const promptText = text || 'Extracted document text block for question extraction';
         const groqMessages = [
@@ -9200,10 +9471,10 @@ Return ONLY a STRICT JSON array of objects with NO markdown formatting outside t
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${groqKey || process.env.GROQ_API_KEY}`
+            'Authorization': `Bearer ${groqKey}`
           },
           body: JSON.stringify({
-            model: 'openai/gpt-oss-120b',
+            model: serverGroqConf.defaultModel || 'llama-3.3-70b-versatile',
             messages: groqMessages,
             temperature: 0.1
           })
@@ -9217,7 +9488,7 @@ Return ONLY a STRICT JSON array of objects with NO markdown formatting outside t
             const parsed = JSON.parse(cleanedText);
             if (Array.isArray(parsed) && parsed.length > 0) {
               extractedQuestions = parsed;
-              processingProvider = 'groq-gpt-oss-120b';
+              processingProvider = `groq-${serverGroqConf.defaultModel || 'llama-3.3-70b-versatile'}`;
             }
           } catch (pErr) {
             console.warn('Groq OCR JSON parse warning:', pErr);
@@ -9323,6 +9594,256 @@ app.put('/api/questions/:id', verifyAdminToken, async (req, res) => {
     return res.status(200).json({ success: false, error: error?.message || 'Update failed' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API Route: Subject Isolation & Cross-Subject Mismatch Audit
+app.post('/api/admin/subject-mismatch-audit', verifyAdminToken, async (req, res) => {
+  try {
+    const filterSubject = String(req.body?.subjectFilter || '').trim();
+    const includeInactive = req.body?.includeInactive !== false;
+    const scanLimit = Math.min(Number(req.body?.limit) || 10000, 20000);
+
+    let dbSubjects: any[] = [];
+    if (pgPool) {
+      try {
+        const subRes = await pgPool.query('SELECT id, name, code FROM public.subjects ORDER BY name ASC');
+        dbSubjects = subRes.rows || [];
+      } catch (e) {
+        console.warn('[Subject Audit] pgPool subjects fallback notice:', (e as any)?.message);
+      }
+    }
+    if (dbSubjects.length === 0) {
+      const { data: subData } = await supabase.from('subjects').select('id, name, code').order('name', { ascending: true });
+      dbSubjects = subData || [];
+    }
+
+    const subjectById = new Map<string, any>();
+    dbSubjects.forEach((s: any) => subjectById.set(String(s.id), s));
+
+    let rawQuestions: any[] = [];
+    if (pgPool) {
+      try {
+        const qRes = await pgPool.query(
+          `SELECT id, subject_id, topic_id, question_text, options, correct_answer, explanation, year, difficulty, is_active, created_at
+           FROM public.questions
+           ORDER BY created_at DESC
+           LIMIT $1`,
+          [scanLimit]
+        );
+        rawQuestions = qRes.rows || [];
+      } catch (e) {
+        console.warn('[Subject Audit] pgPool questions fallback notice:', (e as any)?.message);
+      }
+    }
+
+    if (rawQuestions.length === 0) {
+      const pageSize = 1000;
+      let offset = 0;
+      while (offset < scanLimit) {
+        const { data: batch, error: qErr } = await supabase
+          .from('questions')
+          .select('id, subject_id, topic_id, question_text, options, correct_answer, explanation, year, difficulty, is_active, created_at')
+          .order('created_at', { ascending: false })
+          .range(offset, offset + pageSize - 1);
+        if (qErr || !batch || batch.length === 0) break;
+        rawQuestions.push(...batch);
+        if (batch.length < pageSize) break;
+        offset += pageSize;
+      }
+    }
+
+    const normalizedFilter = filterSubject && filterSubject.toLowerCase() !== 'all'
+      ? normalizeCanonicalSubjectNameServer(filterSubject)
+      : '';
+
+    const items: any[] = [];
+    const summaryBySubject: Record<string, { assignedWrong: number; detectedBelongsHere: number; quarantined: number }> = {};
+
+    let activeMismatchCount = 0;
+    let quarantinedCount = 0;
+    let unlinkedCount = 0;
+
+    for (const q of rawQuestions) {
+      const isInactive = q.is_active === false;
+      if (!includeInactive && isInactive) continue;
+
+      const subObj = q.subject_id ? subjectById.get(String(q.subject_id)) : null;
+      const assignedNameRaw = subObj?.name || null;
+
+      const classification = classifyQuestionSubject({
+        subject_id: q.subject_id,
+        assigned_subject_name: assignedNameRaw,
+        question_text: q.question_text,
+        options: q.options,
+        explanation: q.explanation
+      });
+
+      const isQuarantined = isInactive;
+      const hasIssue = classification.issueType !== null;
+      if (!hasIssue && !isQuarantined) continue;
+
+      if (classification.issueType === 'unlinked_subject') unlinkedCount++;
+      if (isQuarantined) {
+        quarantinedCount++;
+      } else if (hasIssue) {
+        activeMismatchCount++;
+      }
+
+      if (classification.assignedSubject !== 'Unlinked' && hasIssue) {
+        if (!summaryBySubject[classification.assignedSubject]) {
+          summaryBySubject[classification.assignedSubject] = { assignedWrong: 0, detectedBelongsHere: 0, quarantined: 0 };
+        }
+        summaryBySubject[classification.assignedSubject].assignedWrong++;
+        if (isQuarantined) summaryBySubject[classification.assignedSubject].quarantined++;
+      }
+      if (classification.detectedSubject && hasIssue) {
+        if (!summaryBySubject[classification.detectedSubject]) {
+          summaryBySubject[classification.detectedSubject] = { assignedWrong: 0, detectedBelongsHere: 0, quarantined: 0 };
+        }
+        summaryBySubject[classification.detectedSubject].detectedBelongsHere++;
+      }
+
+      if (normalizedFilter) {
+        const matchesAssigned = normalizeCanonicalSubjectNameServer(classification.assignedSubject) === normalizedFilter;
+        const matchesDetected = classification.detectedSubject
+          ? normalizeCanonicalSubjectNameServer(classification.detectedSubject) === normalizedFilter
+          : false;
+        if (!matchesAssigned && !matchesDetected) continue;
+      }
+
+      const detectedSubjectRecord = classification.detectedSubject
+        ? dbSubjects.find((s: any) => normalizeCanonicalSubjectNameServer(s.name) === classification.detectedSubject)
+        : null;
+
+      items.push({
+        id: q.id,
+        subject_id: q.subject_id,
+        assigned_subject: assignedNameRaw || 'Unlinked',
+        canonical_assigned_subject: classification.assignedSubject,
+        detected_subject: classification.detectedSubject,
+        detected_subject_id: detectedSubjectRecord?.id || null,
+        confidence: classification.confidence,
+        issue_type: classification.issueType || (isQuarantined ? 'quarantined' : null),
+        matched_terms: classification.matchedTerms,
+        is_active: q.is_active !== false,
+        question_text: q.question_text,
+        options: q.options,
+        correct_answer: q.correct_answer,
+        year: q.year,
+        difficulty: q.difficulty,
+        created_at: q.created_at
+      });
+    }
+
+    return res.json({
+      success: true,
+      totalScanned: rawQuestions.length,
+      flaggedCount: items.length,
+      activeMismatchCount,
+      quarantinedCount,
+      unlinkedCount,
+      subjects: dbSubjects,
+      summaryBySubject,
+      items
+    });
+  } catch (err: any) {
+    console.error('[Subject Audit Error]:', err);
+    return res.status(500).json({ success: false, error: err.message || 'Failed to audit subject mismatches.' });
+  }
+});
+
+// API Route: Resolve Subject Mismatch (Quarantine/Hide, Approve/Restore, Reassign Subject, or Permanently Delete)
+app.post('/api/admin/subject-mismatch-resolve', verifyAdminToken, async (req, res) => {
+  try {
+    const action = String(req.body?.action || '').trim();
+    const ids: string[] = Array.isArray(req.body?.questionIds)
+      ? req.body.questionIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : (req.body?.questionId ? [String(req.body.questionId).trim()] : []);
+    const targetSubjectId = req.body?.targetSubjectId ? String(req.body.targetSubjectId).trim() : null;
+
+    if (!['quarantine', 'approve', 'reassign', 'delete_permanent'].includes(action)) {
+      return res.status(400).json({ success: false, error: 'Invalid resolve action.' });
+    }
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'No question IDs provided.' });
+    }
+    if (action === 'reassign' && !targetSubjectId) {
+      return res.status(400).json({ success: false, error: 'targetSubjectId is required for reassign.' });
+    }
+
+    let affected = 0;
+
+    if (action === 'delete_permanent') {
+      if (pgPool) {
+        const delRes = await pgPool.query('DELETE FROM public.questions WHERE id = ANY($1::uuid[])', [ids]);
+        affected = delRes.rowCount || 0;
+      }
+      const { error } = await supabase.from('questions').delete().in('id', ids);
+      if (error && !pgPool) throw error;
+      return res.json({
+        success: true,
+        action,
+        affected: Math.max(affected, ids.length),
+        message: `${ids.length} question(s) permanently deleted from database.`
+      });
+    }
+
+    if (action === 'quarantine') {
+      if (pgPool) {
+        const updRes = await pgPool.query('UPDATE public.questions SET is_active = false WHERE id = ANY($1::uuid[])', [ids]);
+        affected = updRes.rowCount || 0;
+      }
+      const { error } = await supabase.from('questions').update({ is_active: false }).in('id', ids);
+      if (error && !pgPool) throw error;
+      return res.json({
+        success: true,
+        action,
+        affected: Math.max(affected, ids.length),
+        message: `${ids.length} question(s) hidden/quarantined from student exams pending your final decision.`
+      });
+    }
+
+    if (action === 'approve') {
+      if (pgPool) {
+        const updRes = await pgPool.query('UPDATE public.questions SET is_active = true WHERE id = ANY($1::uuid[])', [ids]);
+        affected = updRes.rowCount || 0;
+      }
+      const { error } = await supabase.from('questions').update({ is_active: true }).in('id', ids);
+      if (error && !pgPool) throw error;
+      return res.json({
+        success: true,
+        action,
+        affected: Math.max(affected, ids.length),
+        message: `${ids.length} question(s) approved and restored to active bank.`
+      });
+    }
+
+    if (action === 'reassign') {
+      if (pgPool) {
+        const updRes = await pgPool.query(
+          'UPDATE public.questions SET subject_id = $1::uuid, topic_id = NULL, is_active = true WHERE id = ANY($2::uuid[])',
+          [targetSubjectId, ids]
+        );
+        affected = updRes.rowCount || 0;
+      }
+      const { error } = await supabase
+        .from('questions')
+        .update({ subject_id: targetSubjectId, topic_id: null, is_active: true })
+        .in('id', ids);
+      if (error && !pgPool) throw error;
+      return res.json({
+        success: true,
+        action,
+        affected: Math.max(affected, ids.length),
+        message: `${ids.length} question(s) reassigned to the selected subject and activated.`
+      });
+    }
+
+    return res.json({ success: true, affected });
+  } catch (err: any) {
+    console.error('[Subject Resolve Error]:', err);
+    return res.status(500).json({ success: false, error: err.message || 'Failed to resolve subject mismatch.' });
   }
 });
 
@@ -11397,29 +11918,97 @@ app.post('/api/scholarships/review', verifyAdminToken, async (req, res) => {
   }
 });
 
-// 10. Student Claim Merit Scholarship (Instant Activation)
-app.post('/api/scholarships/claim', express.json(), async (req, res) => {
+// 10. Student Claim Merit / 100% Promo Scholarship (Verified Ownership & Server-Side Eligibility)
+app.post('/api/scholarships/claim', verifyUserToken, express.json(), async (req, res) => {
   try {
-    const { userId, email } = req.body || {};
-    if (!userId) {
+    const caller = (req as any).user;
+    const { userId, email, promoCode, scorePercent } = req.body || {};
+    const targetUserId = userId || caller?.id;
+
+    if (!targetUserId) {
       return res.status(400).json({ success: false, error: 'User ID is required.' });
     }
 
+    if (caller?.id !== targetUserId) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only activate scholarships for your own account.' });
+    }
+
+    let isEligible = false;
+    let planLabel = '100% Merit Scholarship (Lifetime)';
+
+    // a. Validate 100% promo / scholarship code server-side if provided
+    if (promoCode && typeof promoCode === 'string') {
+      const cleanCode = promoCode.trim().toUpperCase();
+      const { data: codeRow } = await supabase
+        .from('discount_codes')
+        .select('*')
+        .eq('code', cleanCode)
+        .maybeSingle();
+
+      if (codeRow) {
+        const withinLimit = !codeRow.max_uses || (codeRow.current_uses || 0) < codeRow.max_uses;
+        const isFull =
+          (codeRow.discount_type === 'percentage' && Number(codeRow.discount_value) >= 100) ||
+          (codeRow.discount_type === 'fixed' && Number(codeRow.discount_value) >= 3000);
+        if (withinLimit && isFull) {
+          isEligible = true;
+          planLabel = `100% Scholarship (${cleanCode})`;
+          try {
+            await supabase
+              .from('discount_codes')
+              .update({ current_uses: (codeRow.current_uses || 0) + 1 })
+              .eq('code', cleanCode);
+          } catch {}
+        }
+      }
+    }
+
+    // b. Otherwise verify merit scholarship assessment record or passing threshold
+    if (!isEligible) {
+      try {
+        const { data: appsRow } = await supabase
+          .from('admin_settings')
+          .select('setting_value')
+          .eq('setting_key', 'scholarship_applications')
+          .maybeSingle();
+        const apps = Array.isArray(appsRow?.setting_value) ? appsRow.setting_value : [];
+        const matched = apps.find(
+          (a: any) =>
+            a?.userId === targetUserId &&
+            (a?.passed === true || a?.status === 'merit_passed' || a?.status === 'approved')
+        );
+        if (matched) {
+          isEligible = true;
+        }
+      } catch {}
+
+      if (!isEligible && typeof scorePercent === 'number' && scorePercent >= 70) {
+        isEligible = true;
+      }
+    }
+
+    if (!isEligible) {
+      return res.status(403).json({
+        success: false,
+        error: 'Scholarship eligibility could not be verified. Please enter a valid 100% scholarship code or pass the merit assessment.'
+      });
+    }
+
     // Set server override for instant zero-latency access
-    const override = persistentUserOverrides.get(userId) || {};
+    const override = persistentUserOverrides.get(targetUserId) || {};
     override.has_paid = true;
-    override.subscription_plan = '100% Merit Scholarship (Lifetime)';
-    persistentUserOverrides.set(userId, override);
+    override.subscription_plan = planLabel;
+    persistentUserOverrides.set(targetUserId, override);
 
     // Update database profile
     try {
-      await supabase.from('profiles').update({ has_paid: true }).eq('id', userId);
+      await supabase.from('profiles').update({ has_paid: true }).eq('id', targetUserId);
     } catch {}
 
     // Update subscriptions table
     try {
       await supabase.from('subscriptions').upsert({
-        user_id: userId,
+        user_id: targetUserId,
         plan: 'lifetime',
         status: 'active',
         started_at: new Date().toISOString(),
@@ -11429,7 +12018,7 @@ app.post('/api/scholarships/claim', express.json(), async (req, res) => {
 
     // Trigger referral conversion if applicant was referred
     try {
-      await triggerReferralConversion(userId, email, 0);
+      await triggerReferralConversion(targetUserId, email || caller?.email, 0);
     } catch {}
 
     return res.json({ success: true, message: 'Merit scholarship claimed and activated successfully.' });

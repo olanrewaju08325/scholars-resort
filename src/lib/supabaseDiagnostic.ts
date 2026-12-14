@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY, isSupabaseConfigured } from './supabase';
 
 export interface SupabaseDiagnosticResult {
   initialized: boolean;
@@ -18,12 +18,12 @@ export interface SupabaseDiagnosticResult {
  * perform a simple fetch operation against the 'profiles' table.
  */
 export async function verifySupabaseConnection(): Promise<SupabaseDiagnosticResult> {
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-  const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+  const supabaseUrl = SUPABASE_URL || '';
+  const supabaseAnonKey = SUPABASE_ANON_KEY || '';
 
   const hasUrl = Boolean(supabaseUrl && supabaseUrl.startsWith('http') && !supabaseUrl.includes('placeholder'));
   const hasAnonKey = Boolean(supabaseAnonKey && supabaseAnonKey.length > 20 && !supabaseAnonKey.includes('placeholder'));
-  const initialized = hasUrl && hasAnonKey && Boolean(supabase);
+  const initialized = Boolean(isSupabaseConfigured && hasUrl && hasAnonKey && supabase);
 
   const start = performance.now();
   let canFetchProfiles = false;

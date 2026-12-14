@@ -1,14 +1,15 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, clearStaleSupabaseAuthStorage } from '@/lib/supabase';
 import { getApiUrl } from '@/lib/utils';
 import { apiHealthFetch } from '@/utils/api-health';
-import type { User } from '@supabase/supabase-js';
+import { toast } from 'sonner';
+import type { Session, User } from '@supabase/supabase-js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface Profile {
   id: string;
-  role: 'student' | 'admin' | 'suspended';
+  role: 'student' | 'admin' | 'super_admin' | 'superadmin' | 'suspended';
   full_name: string;
   email?: string;
   phone?: string;
@@ -61,6 +62,28 @@ const AuthContext = createContext<AuthContextType>({
 
 export const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
 
+const isAdminRole = (role?: string | null): boolean => {
+  const normalized = String(role || '').toLowerCase().trim();
+  return normalized === 'admin' || normalized === 'super_admin' || normalized === 'superadmin';
+};
+
+const isAuthorizedAdminEmail = (email?: string | null): boolean => {
+  const clean = (email || '').toLowerCase().trim();
+  return Boolean(clean && AUTHORIZED_ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === clean));
+};
+
+const isDeadSessionError = (msg?: string | null): boolean => {
+  const lower = (msg || '').toLowerCase();
+  return (
+    lower.includes('refresh token') ||
+    lower.includes('invalid token') ||
+    lower.includes('jwt expired') ||
+    lower.includes('session_not_found') ||
+    lower.includes('auth session or user missing') ||
+    lower.includes('session missing')
+  );
+};
+
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(() => {
@@ -75,6 +98,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [resetRequesting, setResetRequesting] = useState(false);
   const isMounted = useRef(true);
   const isFetchingProfile = useRef(false);
+  const userRef = useRef<User | null>(null);
+  const profileRef = useRef<Profile | null>(profile);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -86,28 +119,48 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
    */
   const commitProfile = (p: Profile) => {
     if (!isMounted.current) return;
+    profileRef.current = p;
     setProfile(p);
     try {
       localStorage.setItem('scholars_cached_profile', JSON.stringify(p));
     } catch {}
   };
 
+  const resetClientAuthState = () => {
+    clearStaleSupabaseAuthStorage();
+    userRef.current = null;
+    profileRef.current = null;
+    if (isMounted.current) {
+      setUser(null);
+      setProfile(null);
+      setIsDeviceLocked(false);
+      setLoading(false);
+    }
+  };
+
   /**
    * Fetch profile with retry logic and exponential backoff to handle network drops and connection resets.
-   * Retries up to 5 times with exponential backoff and jitter.
+   * Accepts an optional knownSession directly from auth listeners to avoid redundant getSession() lock calls.
    */
-  const fetchProfile = async (userId: string, attempt = 1): Promise<void> => {
-    const MAX_ATTEMPTS = 5;
+  const fetchProfile = async (userId: string, attempt = 1, knownSession: Session | null = null): Promise<void> => {
+    const MAX_ATTEMPTS = 4;
     const TIMEOUT_MS = 10000;
 
     try {
       isFetchingProfile.current = true;
-      
-      // 0. Verify that a valid user session is active before making network calls
-      const { data: sessionData } = await supabase.auth.getSession();
-      const currentSession = sessionData?.session;
-      const sessionUser = currentSession?.user;
 
+      // 0. Resolve active session (prefer passed session to avoid lock contention during signIn)
+      let currentSession = knownSession;
+      if (!currentSession || currentSession.user?.id !== userId) {
+        const { data: sessionData, error: sessErr } = await supabase.auth.getSession();
+        if (sessErr && isDeadSessionError(sessErr.message)) {
+          resetClientAuthState();
+          return;
+        }
+        currentSession = sessionData?.session ?? null;
+      }
+
+      const sessionUser = currentSession?.user;
       if (!currentSession || !sessionUser || sessionUser.id !== userId) {
         console.warn('[AuthContext] No active session found for userId:', userId);
         if (isMounted.current) {
@@ -155,6 +208,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       if (!isMounted.current) return;
 
       if (loadedProfile) {
+        // Normalize super_admin / superadmin to admin-compatible flag cleanly while keeping server fidelity
+        if (isAdminRole(loadedProfile.role)) {
+          loadedProfile.role = 'admin';
+        }
+
         // Ensure phone from auth metadata is synced if missing in profile
         const userMetaPhone = sessionUser.user_metadata?.phone_number || sessionUser.user_metadata?.phone;
         if (!loadedProfile.phone && userMetaPhone) {
@@ -164,35 +222,28 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
         // Master admin auto-elevation check using both profile and authenticated user email sources
         const currentEmail = (sessionUser.email || loadedProfile.email || '').toLowerCase().trim();
-        const isMasterAdmin = currentEmail && AUTHORIZED_ADMIN_EMAILS.some(adminEmail => adminEmail.toLowerCase() === currentEmail);
-        
+        const isMasterAdmin = isAuthorizedAdminEmail(currentEmail);
+
         if (isMasterAdmin) {
           loadedProfile.role = 'admin';
           loadedProfile.email = currentEmail;
           loadedProfile.has_paid = true;
           loadedProfile.onboarding_completed = true;
-          supabase.from('profiles').update({ 
-            role: 'admin', 
-            email: currentEmail, 
-            has_paid: true, 
-            onboarding_completed: true 
-            }).eq('id', userId).then();
+          supabase.from('profiles').update({
+            role: 'admin',
+            email: currentEmail,
+            has_paid: true,
+            onboarding_completed: true
+          }).eq('id', userId).then();
         }
-        
+
         commitProfile(loadedProfile);
         setLoading(false);
       } else {
-        // Profile row does not exist yet. Verify active session before upserting
-        const { data: verifyAuthSession } = await supabase.auth.getSession();
-        if (!verifyAuthSession?.session?.user || verifyAuthSession.session.user.id !== userId) {
-          console.warn('[AuthContext] Session invalid or expired during profile creation for', userId);
-          if (isMounted.current) setLoading(false);
-          return;
-        }
-
+        // Profile row does not exist yet — create a default profile row safely
         console.warn(`[AuthContext] No profile record found for user ${userId}. Creating default profile...`);
         const userEmail = (sessionUser.email || '').toLowerCase().trim();
-        const isAdminEmail = userEmail && AUTHORIZED_ADMIN_EMAILS.some(adminEmail => adminEmail.toLowerCase() === userEmail);
+        const isAdminEmail = isAuthorizedAdminEmail(userEmail);
         const assignedRole: Profile['role'] = isAdminEmail ? 'admin' : 'student';
         const userMetaPhone = sessionUser.user_metadata?.phone_number || sessionUser.user_metadata?.phone || '';
 
@@ -234,23 +285,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     } catch (err: any) {
       if (!isMounted.current) return;
       if (attempt < MAX_ATTEMPTS) {
-        const delay = Math.min(1000 * Math.pow(2, attempt - 1), 16000) + Math.random() * 300;
+        const delay = Math.min(800 * Math.pow(2, attempt - 1), 8000) + Math.random() * 250;
         console.warn(`[AuthContext] Profile fetch attempt ${attempt} threw (${err.message}). Retrying in ${Math.round(delay)}ms...`);
-        await new Promise(r => setTimeout(r, delay));
-        return fetchProfile(userId, attempt + 1);
+        await new Promise((r) => setTimeout(r, delay));
+        return fetchProfile(userId, attempt + 1, knownSession);
       }
       console.warn('[AuthContext] Profile fetch threw error, using fallback profile:', err);
       if (isMounted.current) {
-        const userEmail = (user?.email || '').toLowerCase().trim();
-        const isAdminEmail = userEmail && AUTHORIZED_ADMIN_EMAILS.some(adminEmail => adminEmail.toLowerCase() === userEmail);
+        const activeUser = knownSession?.user || userRef.current;
+        const userEmail = (activeUser?.email || '').toLowerCase().trim();
+        const isAdminEmail = isAuthorizedAdminEmail(userEmail);
         const fallbackRole: Profile['role'] = isAdminEmail ? 'admin' : 'student';
 
-        if (!profile) {
+        if (!profileRef.current || profileRef.current.id !== userId) {
           commitProfile({
             id: userId,
             role: fallbackRole,
-            full_name: user?.user_metadata?.full_name || 'Scholar Student',
-            email: user?.email || '',
+            full_name: activeUser?.user_metadata?.full_name || 'Scholar Student',
+            email: activeUser?.email || '',
             has_paid: isAdminEmail ? true : false,
             onboarding_completed: isAdminEmail ? true : false,
             xp: 0,
@@ -265,7 +317,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const refreshProfile = async () => {
-    if (user) await fetchProfile(user.id);
+    const activeUser = userRef.current || user;
+    if (activeUser) await fetchProfile(activeUser.id);
   };
 
   // Persistent session verification & heartbeat
@@ -275,33 +328,54 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const verifySession = async () => {
       try {
         const { data: { session }, error } = await supabase.auth.getSession();
-        if (error) {
-          console.warn('[AuthContext] Session verification warning:', error.message);
-          return;
-        }
         if (!isMounted.current) return;
 
+        if (error) {
+          console.warn('[AuthContext] Session verification warning:', error.message);
+          if (isDeadSessionError(error.message)) {
+            try {
+              await supabase.auth.signOut({ scope: 'local' });
+            } catch (_) {}
+            resetClientAuthState();
+            return;
+          }
+          // Even on non-fatal errors, never hang the app on loading=true
+          setLoading(false);
+          return;
+        }
+
         if (session?.user) {
+          userRef.current = session.user;
           setUser(session.user);
-          if (!profile || profile.id !== session.user.id) {
-            fetchProfile(session.user.id);
+          const currentProf = profileRef.current;
+          if (!currentProf || currentProf.id !== session.user.id) {
+            fetchProfile(session.user.id, 1, session);
+          } else {
+            setLoading(false);
           }
         } else {
-          // If no active session from Supabase but user was cached, attempt token refresh
-          if (user) {
-            const { data: refreshed } = await supabase.auth.refreshSession();
-            if (refreshed?.user) {
-              setUser(refreshed.user);
-            } else {
-              setUser(null);
-              setProfile(null);
-              localStorage.removeItem('scholars_cached_profile');
-            }
+          // If no active session from Supabase but cached state exists (e.g. returning months later), try refresh once
+          const hadCachedUserOrProfile = Boolean(userRef.current || profileRef.current);
+          if (hadCachedUserOrProfile) {
+            try {
+              const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+              if (!isMounted.current) return;
+              if (!refreshErr && refreshed?.session?.user) {
+                userRef.current = refreshed.session.user;
+                setUser(refreshed.session.user);
+                fetchProfile(refreshed.session.user.id, 1, refreshed.session);
+                return;
+              }
+            } catch (_) {}
           }
-          setLoading(false);
+          // Cleanly clear stale cached tokens/profiles and unblock the UI
+          resetClientAuthState();
         }
       } catch (e) {
         console.warn('[AuthContext] verifySession exception:', e);
+        if (isMounted.current) {
+          setLoading(false);
+        }
       }
     };
 
@@ -309,16 +383,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     verifySession();
 
     // 2. Listen for auth state changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted.current) return;
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      } else {
-        setProfile(null);
-        localStorage.removeItem('scholars_cached_profile');
-        setLoading(false);
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        resetClientAuthState();
+        return;
       }
+      userRef.current = session.user;
+      setUser(session.user);
+      fetchProfile(session.user.id, 1, session);
     });
 
     // 3. Periodic heartbeat verification every 60 seconds
@@ -356,7 +429,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         },
         (payload) => {
           if (isMounted.current) {
-            setProfile((prev) => (prev ? { ...prev, ...payload.new } : (payload.new as Profile)));
+            setProfile((prev) => {
+              const next = prev ? { ...prev, ...payload.new } : (payload.new as Profile);
+              profileRef.current = next;
+              try {
+                localStorage.setItem('scholars_cached_profile', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
           }
         }
       )
@@ -373,9 +453,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
     // Admins and Master Accounts are completely exempt from Device Lock
     if (
-      profile.role === 'admin' || 
-      (profile.email && AUTHORIZED_ADMIN_EMAILS.includes(profile.email)) || 
-      (user?.email && AUTHORIZED_ADMIN_EMAILS.includes(user.email))
+      isAdminRole(profile.role) ||
+      isAuthorizedAdminEmail(profile.email) ||
+      isAuthorizedAdminEmail(user?.email)
     ) {
       setIsDeviceLocked(false);
       const localDeviceId = localStorage.getItem('scholars_resort_device_uuid');
@@ -412,16 +492,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     if (!profile || resetRequesting) return;
     setResetRequesting(true);
     try {
-      await supabase.from('support_tickets').insert({
+      const { error } = await supabase.from('support_tickets').insert({
         user_id: profile.id,
         category: 'device_reset',
         subject: 'Device Reset Request',
         message: `User ${profile.full_name} (${profile.id}) is requesting a device reset. Their account is locked to a different device.`,
         status: 'open',
       });
-      alert('Reset request submitted successfully. An admin will approve it within 24 hours. You may close this tab.');
+      if (error) throw error;
+      toast.success('Reset request submitted! An admin will approve it shortly.');
     } catch {
-      alert('Failed to submit reset request. Please contact support at support@scholarsresort.com');
+      toast.error('Could not submit reset request. Contact support at admitwise2@gmail.com');
     } finally {
       setResetRequesting(false);
     }
@@ -433,12 +514,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     } catch (err) {
       console.warn('[AuthContext] SignOut notice:', err);
     } finally {
-      setUser(null);
-      setProfile(null);
-      setIsDeviceLocked(false);
-      try {
-        localStorage.removeItem('scholars_cached_profile');
-      } catch (_) {}
+      resetClientAuthState();
     }
   };
 

@@ -894,12 +894,8 @@ export const importQuestionsToDatabase = async (
     } catch (_) {}
   }
 
-  const adminSecretToken = localStorage.getItem('scholar_admin_token') || 'scholar_admin_secure_key_2026';
-
   const commonHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-admin-token': adminSecretToken,
-    'x-admin-key': adminSecretToken
   };
   if (sessionToken) {
     commonHeaders['Authorization'] = `Bearer ${sessionToken}`;

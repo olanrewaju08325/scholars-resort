@@ -149,7 +149,7 @@ Do not wrap in markdown or backticks, just raw valid JSON.`;
       let generatedCards: { front: string; back: string }[] = [];
 
       try {
-        const text = await callGroqAPI([{ role: 'user', content: prompt }], 'qwen/qwen3.6-27b', 0.5);
+        const text = await callGroqAPI([{ role: 'user', content: prompt }], 'llama-3.3-70b-versatile', 0.5);
         const parsed = safeParseAIJSON(text);
 
         if (Array.isArray(parsed)) {

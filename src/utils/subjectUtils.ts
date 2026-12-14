@@ -285,33 +285,22 @@ export const fetchQuestionsForSubject = async (subjectNameOrId: string, limitCou
     console.warn('Error querying by in(subject_id) UUIDs:', err);
   }
 
-  // Fallback 1: Query active questions and filter client side
+  // Direct lookup of subjects matching canonical name only (no cross-subject scan)
   try {
-    let allQ: any[] | null = null;
-    const { data: rawAll, error: allErr } = await supabase
-      .from('questions')
-      .select('*, subjects!questions_subject_id_fkey(name)')
-      .eq('is_active', true)
-      .limit(300);
+    const { data: dbSubjects } = await supabase.from('subjects').select('id, name');
+    const exactSubIds = (dbSubjects || [])
+      .filter(s => s.id && isUUID(s.id) && normalizeSubjectName(s.name || '') === canonical)
+      .map(s => s.id);
 
-    if (allErr) {
-      const { data: flatAll } = await supabase
+    if (exactSubIds.length > 0) {
+      const { data: exactQs } = await supabase
         .from('questions')
-        .select('*')
+        .select('*, subjects!questions_subject_id_fkey(name)')
         .eq('is_active', true)
-        .limit(300);
-      allQ = flatAll;
-    } else {
-      allQ = rawAll;
-    }
+        .in('subject_id', exactSubIds)
+        .limit(limitCount);
 
-    if (allQ && allQ.length > 0) {
-      const filtered = allQ.filter(q => {
-        const qSubName = q.subjects?.name || q.subject || q.subject_id;
-        if (!qSubName) return false;
-        return normalizeSubjectName(qSubName) === canonical || aliases.includes(String(qSubName).toLowerCase());
-      });
-      if (filtered.length > 0) return filtered.slice(0, limitCount);
+      if (exactQs && exactQs.length > 0) return exactQs;
     }
   } catch {}
 

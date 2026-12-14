@@ -3,13 +3,15 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { CheckCircle, XCircle, CreditCard, Activity, Link2, Eye, ExternalLink, FileText } from 'lucide-react';
+import { CheckCircle, XCircle, CreditCard, Activity, Link2, Eye, ExternalLink, FileText, Sparkles, Save } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { authFetch } from '@/lib/apiAuth';
 import { toast } from 'sonner';
 import { useConfirm } from '@/hooks/useConfirm';
 import { sendPaymentApprovedEmail } from '@/services/emailService';
 import { getApiUrl } from '@/lib/utils';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 
 export const PaymentsTab = () => {
   const [pendingPayments, setPendingPayments] = useState<any[]>([]);
@@ -19,6 +21,60 @@ export const PaymentsTab = () => {
   const { confirmAction, ConfirmElement } = useConfirm();
   
   const [stats, setStats] = useState({ pendingAmount: 0, approvedAmount: 0 });
+  const [promoSaving, setPromoSaving] = useState(false);
+  const [promoConfig, setPromoConfig] = useState({
+    price: 3000,
+    originalPrice: 5000,
+    planName: 'One-Time Full Access',
+    planDescription: 'Lifetime Full Exam Access',
+    badge: '₦3,000 One-Time Lifetime Fee',
+    bankName: 'Moniepoint MCB',
+    accountNumber: '9032517376',
+    accountName: 'Olamide Olanrewaju Abdulmuiz',
+    earlyBirdEnabled: true,
+    earlyBirdPrice: 500,
+    earlyBirdLimit: 20,
+    earlyBirdLabel: 'First 20 Scholars Launch Promo',
+    paidUsersCount: 0,
+    slotsRemaining: 20,
+    earlyBirdActive: true,
+  });
+
+  const fetchPricingStatus = async () => {
+    try {
+      const res = await authFetch(getApiUrl('/api/pricing/status'));
+      const json = await res.json();
+      if (json?.success && json.pricing) {
+        setPromoConfig((prev) => ({ ...prev, ...json.pricing }));
+      }
+    } catch {}
+  };
+
+  const handleSavePromo = async () => {
+    setPromoSaving(true);
+    try {
+      const { paidUsersCount, slotsRemaining, earlyBirdActive, effectivePrice, ...cleanSetting } = promoConfig as any;
+      const res = await authFetch(getApiUrl('/api/settings/platform_pricing'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: cleanSetting })
+      });
+      if (!res.ok) throw new Error('Could not save pricing promo configuration');
+      try {
+        await supabase.from('admin_settings').upsert({
+          setting_key: 'platform_pricing',
+          setting_value: cleanSetting,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'setting_key' });
+      } catch {}
+      await fetchPricingStatus();
+      toast.success('Early-bird promo & pricing saved! Student checkout updates immediately.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save promo configuration.');
+    } finally {
+      setPromoSaving(false);
+    }
+  };
 
   const fetchPayments = async () => {
     setLoading(true);
@@ -45,9 +101,9 @@ export const PaymentsTab = () => {
         console.warn('Supabase payments query notice:', sbErr);
       }
 
-      // 2. Fetch from backend API / local store
+      // 2. Fetch from backend API / local store (authenticated admin endpoint)
       try {
-        const apiRes = await fetch(getApiUrl('/api/manual-payments/all'));
+        const apiRes = await authFetch(getApiUrl('/api/manual-payments/all'));
         const apiJson = await apiRes.json();
         if (apiJson.success && Array.isArray(apiJson.payments)) {
           apiJson.payments.forEach((p: any) => {
@@ -120,6 +176,7 @@ export const PaymentsTab = () => {
 
   useEffect(() => {
     fetchPayments();
+    fetchPricingStatus();
   }, []);
 
   const handleVerify = async (paymentId: string, userId: string, amount: number, planType: string) => {
@@ -152,7 +209,7 @@ export const PaymentsTab = () => {
         }
       } catch {}
 
-      const expiresAt = (planType === 'lifetime' || amount >= 3000)
+      const expiresAt = planType !== 'yearly'
         ? new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString()
         : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -337,6 +394,82 @@ export const PaymentsTab = () => {
           </CardContent>
         </Card>
       </div>
+
+      {/* Super Admin Early-Bird Promo Card ("First 20 People Pay ₦500") */}
+      <Card className="bg-slate-900 border-emerald-500/30 text-slate-100">
+        <CardHeader className="pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2 text-emerald-400">
+                <Sparkles className="w-5 h-5" /> First-N Scholars Launch Offer (₦500 for First 20 People)
+              </CardTitle>
+              <CardDescription className="text-slate-400 text-xs mt-1">
+                Discounted launch price automatically applies to your first {promoConfig.earlyBirdLimit} paid students, then reverts to ₦{Number(promoConfig.price || 3000).toLocaleString()}.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-800">
+                <Switch
+                  checked={promoConfig.earlyBirdEnabled}
+                  onCheckedChange={(checked) => setPromoConfig({ ...promoConfig, earlyBirdEnabled: checked })}
+                />
+                <span className="text-xs font-semibold text-slate-200">
+                  {promoConfig.earlyBirdEnabled ? 'Promo Active' : 'Promo Off'}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                onClick={handleSavePromo}
+                disabled={promoSaving}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" /> {promoSaving ? 'Saving...' : 'Save Promo'}
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="text-[11px] text-slate-400 font-semibold block mb-1">Early-Bird Fee (₦)</label>
+              <Input
+                type="number"
+                min={0}
+                value={promoConfig.earlyBirdPrice}
+                onChange={(e) => setPromoConfig({ ...promoConfig, earlyBirdPrice: Math.max(0, Number(e.target.value) || 0) })}
+                className="bg-slate-950 border-slate-800 text-white font-bold text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 font-semibold block mb-1">First N Students Limit</label>
+              <Input
+                type="number"
+                min={1}
+                value={promoConfig.earlyBirdLimit}
+                onChange={(e) => setPromoConfig({ ...promoConfig, earlyBirdLimit: Math.max(1, Number(e.target.value) || 1) })}
+                className="bg-slate-950 border-slate-800 text-white font-bold text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 font-semibold block mb-1">Regular Price After Limit (₦)</label>
+              <Input
+                type="number"
+                min={0}
+                value={promoConfig.price}
+                onChange={(e) => setPromoConfig({ ...promoConfig, price: Math.max(0, Number(e.target.value) || 0) })}
+                className="bg-slate-950 border-slate-800 text-white font-bold text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 font-semibold block mb-1">Live Slots Progress</label>
+              <div className="h-9 px-3 rounded-md bg-slate-950 border border-slate-800 flex items-center justify-between text-xs font-mono">
+                <span className="text-emerald-400 font-bold">{promoConfig.paidUsersCount} / {promoConfig.earlyBirdLimit}</span>
+                <span className="text-slate-400">{promoConfig.slotsRemaining} left</span>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Pending Table */}
       <Card className="bg-slate-900 border-slate-800 text-slate-100">

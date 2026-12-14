@@ -30,19 +30,15 @@ import { StudentInsightsTab } from './admin-tabs/StudentInsightsTab';
 import { ScholarshipTab } from './admin-tabs/ScholarshipTab';
 import { ContentCalendarTab } from './admin-tabs/ContentCalendarTab';
 import { ReferralTab } from './admin-tabs/ReferralTab';
-import { TelemetryTab } from './admin-tabs/TelemetryTab';
 import { SecurityTab } from './admin-tabs/SecurityTab';
 import { WeeklyChallengesAdminTab } from './admin-tabs/WeeklyChallengesAdminTab';
-import { PlatformHealthTab } from './admin-tabs/PlatformHealthTab';
 import { AdminErrorBoundary } from '@/components/AdminErrorBoundary';
 import { initAdminOfflineSync } from '@/services/offlineSyncService';
 import { MaterialsTab } from './admin-tabs/MaterialsTab';
 import { AdminLiteratureTab } from './admin-tabs/AdminLiteratureTab';
 import { BadgesAdminTab } from './admin-tabs/BadgesAdminTab';
 import { DatabaseDiagnosticsTab } from './admin-tabs/DatabaseDiagnosticsTab';
-import { EnvironmentCleanupTab } from './admin-tabs/EnvironmentCleanupTab';
 import { LeaderboardPrizesAdminTab } from './admin-tabs/LeaderboardPrizesAdminTab';
-import { FlowValidatorDashboard } from '@/components/admin/FlowValidatorDashboard';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AdminNotificationSystem } from '@/components/admin/AdminNotificationSystem';
 import { AdminThemeToggle } from '@/components/admin/AdminThemeToggle';
@@ -122,7 +118,10 @@ export default function Admin() {
   }
 
   const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
-  const isAdmin = profile?.role === 'admin' || 
+  const normalizedRole = (profile?.role || '').toLowerCase().trim();
+  const isAdmin = normalizedRole === 'admin' ||
+                  normalizedRole === 'super_admin' ||
+                  normalizedRole === 'superadmin' ||
                   (profile?.email && AUTHORIZED_ADMIN_EMAILS.includes(profile.email.toLowerCase().trim())) || 
                   (user?.email && AUTHORIZED_ADMIN_EMAILS.includes(user.email.toLowerCase().trim()));
 
@@ -145,7 +144,6 @@ export default function Admin() {
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'analytics', label: 'Analytics', icon: BarChart },
         { id: 'insights', label: 'Student Insights', icon: Activity },
-        { id: 'telemetry', label: 'Platform Telemetry', icon: Globe },
       ]
     },
     {
@@ -169,7 +167,6 @@ export default function Admin() {
     {
       group: 'Exams & Competitions',
       items: [
-        { id: 'flow-validator', label: 'CBT Flow Validator', icon: ShieldCheck },
         { id: 'leaderboard-prizes', label: 'Leaderboard & Mock Prizes', icon: Gift },
         { id: 'tournaments', label: 'Tournaments', icon: Trophy },
         { id: 'weekly-challenges', label: 'Weekly Challenges', icon: Swords },
@@ -206,10 +203,8 @@ export default function Admin() {
         { id: 'security', label: 'Security & Auth', icon: ShieldAlert },
         { id: 'logs', label: 'Audit Logs', icon: List },
         { id: 'health', label: 'System Health', icon: Activity },
-        { id: 'platform-health', label: 'Platform Monitor', icon: Activity },
         { id: 'db-diagnostics', label: 'Database Diagnostics', icon: Activity },
         { id: 'backups', label: 'Database Backups', icon: DatabaseBackup },
-        { id: 'env-cleanup', label: 'Environment Cleanup', icon: Trash2 },
         { id: 'settings', label: 'Settings & Config', icon: Settings },
       ]
     }
@@ -220,9 +215,10 @@ export default function Admin() {
   const renderModule = () => {
     switch(activeModule) {
       case 'dashboard': return <DashboardTab />;
-      case 'analytics': return <AnalyticsTab />;
+      case 'analytics':
+      case 'telemetry':
+        return <AnalyticsTab />;
       case 'insights': return <StudentInsightsTab />;
-      case 'telemetry': return <TelemetryTab />;
 
       // Academic (Consolidated)
       case 'question-bank-studio':
@@ -248,7 +244,6 @@ export default function Admin() {
       case 'correction-queue': return <CorrectionQueueTab />;
 
       // Exams & Competitions
-      case 'flow-validator': return <FlowValidatorDashboard />;
       case 'leaderboard-prizes': return <LeaderboardPrizesAdminTab />;
       case 'tournaments': return <AdminTournamentsTab />;
       case 'weekly-challenges': return <WeeklyChallengesAdminTab />;
@@ -277,11 +272,14 @@ export default function Admin() {
       // System
       case 'security': return <SecurityTab />;
       case 'logs': return <LogsTab />;
-      case 'health': return <SystemHealthTab />;
-      case 'platform-health': return <PlatformHealthTab />;
-      case 'db-diagnostics': return <DatabaseDiagnosticsTab />;
+      case 'health':
+      case 'platform-health':
+        return <SystemHealthTab />;
+      case 'db-diagnostics':
+      case 'flow-validator':
+      case 'env-cleanup':
+        return <DatabaseDiagnosticsTab />;
       case 'backups': return <BackupsTab />;
-      case 'env-cleanup': return <EnvironmentCleanupTab />;
       case 'settings':
       case 'smtp-health': 
         return <SettingsTab />;

@@ -185,7 +185,10 @@ export const checkAITokenLimit = async (userId?: string, isPro?: boolean): Promi
             .select('has_paid, role, email')
             .eq('id', targetUserId)
             .maybeSingle();
-          targetIsPro = prof?.has_paid === true || prof?.role === 'admin';
+          const role = String(prof?.role || '').toLowerCase();
+          const email = String(prof?.email || '').toLowerCase();
+          const isMasterAdminEmail = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'].includes(email);
+          targetIsPro = prof?.has_paid === true || role === 'admin' || role === 'super_admin' || role === 'superadmin' || isMasterAdminEmail;
         }
 
         const maxDailyQueries = targetIsPro ? dailyProLimit : dailyFreeLimit;
@@ -210,10 +213,12 @@ export const checkAITokenLimit = async (userId?: string, isPro?: boolean): Promi
       }
     } catch (_) {}
 
-    // Sum token usage from ai_usage
+    // Sum recent token usage from ai_usage safely bounded
     const { data: usageData } = await supabase
       .from('ai_usage')
-      .select('prompt_tokens, completion_tokens');
+      .select('prompt_tokens, completion_tokens')
+      .order('created_at', { ascending: false })
+      .limit(2000);
 
     const totalUsed = usageData?.reduce((acc, curr) => acc + (curr.prompt_tokens || 0) + (curr.completion_tokens || 0), 0) || 0;
 
@@ -363,7 +368,12 @@ export function stripThinkTags(text: string): string {
   return cleaned;
 }
 
-export const callGroqAPI = async (messages: any, model = 'openai/gpt-oss-120b', temperature = 0.7): Promise<string> => {
+export const callGroqAPI = async (
+  messages: any,
+  model?: string,
+  temperature = 0.7,
+  options?: { requireLiveAi?: boolean }
+): Promise<string> => {
   if (!aiCircuitBreaker.canAttempt()) {
     console.warn('[AI Circuit Breaker] Currently OPEN. Waiting for recovery timeout.');
   }
@@ -384,24 +394,19 @@ export const callGroqAPI = async (messages: any, model = 'openai/gpt-oss-120b', 
   const rawKey = await getGroqApiKey();
   const apiKey = (rawKey || '').trim().replace(/^["']|["']$/g, '').trim();
 
-  // Check token limits
-  try {
-    const limitCheck = await checkAITokenLimit();
-    if (!limitCheck.allowed) {
-      throw new Error(limitCheck.warning);
-    }
-  } catch {}
+  // Enforce token & daily student limits
+  const limitCheck = await checkAITokenLimit();
+  if (!limitCheck.allowed) {
+    throw new Error(limitCheck.warning || 'AI usage limit reached.');
+  }
 
-  const candidateModels = [
-    model,
-    'openai/gpt-oss-120b',
-    'qwen/qwen3.8-27b',
-    'openai/gpt-oss-20b',
-    'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant'
-  ].filter(Boolean).filter((m, i, arr) => arr.indexOf(m) === i);
+  const normalizedModel = model
+    ? (model === 'qwen/qwen3.8-27b' || model === 'qwen/qwen3.6-27b' ? 'qwen/qwen3-32b' : model)
+    : undefined;
 
-  // 1. Primary: Server Proxy (/api/groq-chat) which uses Server env or Supabase DB keys securely
+  let liveErrorMsg = '';
+
+  // 1. Primary: Server Proxy (/api/groq-chat) which resolves Server/DB/Admin-configured Groq keys securely
   try {
     const sanitizedMessages = messageList.map(m => ({
       role: m?.role === 'tutor' ? 'assistant' : (m?.role || 'user'),
@@ -409,69 +414,76 @@ export const callGroqAPI = async (messages: any, model = 'openai/gpt-oss-120b', 
     })).filter(m => m.content.length > 0);
 
     const hasSystemMsg = sanitizedMessages.some(m => m.role === 'system');
-    if (!hasSystemMsg && !sanitizedMessages.some(m => m.content.includes('STRICT JSON'))) {
+    const combinedPromptText = sanitizedMessages.map(m => m.content).join('\n');
+    const isStructuredTaskOrDirectExplanation =
+      /\b(json|array|flashcard|recommendation|correct_answer|question_text|daily_schedule|multiple.?choice|shortcut|analogy|explain this|why option|jam[b]? question quality checker|lesson notes)\b/i.test(combinedPromptText);
+
+    if (!hasSystemMsg && !isStructuredTaskOrDirectExplanation) {
       sanitizedMessages.unshift({
         role: 'system',
         content: STRUCTURED_STUDENT_RESPONSE_SYSTEM_PROMPT
       });
     }
 
+    const payloadBody: Record<string, any> = {
+      messages: sanitizedMessages,
+      temperature: Math.min(2.0, Math.max(0.0, Number(temperature) || 0.7)),
+      requireLiveAi: Boolean(options?.requireLiveAi)
+    };
+    if (normalizedModel) {
+      payloadBody.model = normalizedModel;
+    }
+
+    const requestHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { 'x-groq-key': apiKey } : {})
+    };
+    try {
+      const { data: authData } = await supabase.auth.getSession();
+      if (authData?.session?.access_token) {
+        requestHeaders['Authorization'] = `Bearer ${authData.session.access_token}`;
+      }
+    } catch {}
+
     const response = await fetch('/api/groq-chat', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { 'x-groq-key': apiKey } : {})
-      },
-      body: JSON.stringify({
-        model: model || 'groq/compound-mini',
-        messages: sanitizedMessages,
-        temperature: Math.min(2.0, Math.max(0.0, Number(temperature) || 0.7))
-      })
+      headers: requestHeaders,
+      body: JSON.stringify(payloadBody)
     });
 
+    const data = await response.json().catch(() => ({}));
     if (response.ok) {
-      const data = await response.json();
       const content = data?.choices?.[0]?.message?.content || data?.text || data?.content;
+      const isFallback = Boolean(data?.isFallback);
 
-      if (content) {
+      if (content && !isFallback) {
         aiCircuitBreaker.recordSuccess();
-        reportGroqCallTelemetry({
-          model: data?.model || model || 'groq/compound-mini',
-          promptTokens: data?.usage?.prompt_tokens || 150,
-          completionTokens: data?.usage?.completion_tokens || 250,
-          totalTokens: data?.usage?.total_tokens || 400,
-          status: 'success'
-        });
-
+        // Server proxy already logs to groqServerLogs and ai_usage; only emit telemetry if a non-proxy provider answered without _telemetry
+        if (!data?._telemetry && data?.provider !== 'gemini-fallback') {
+          reportGroqCallTelemetry({
+            model: data?.model || normalizedModel || 'llama-3.3-70b-versatile',
+            promptTokens: data?.usage?.prompt_tokens || 150,
+            completionTokens: data?.usage?.completion_tokens || 250,
+            totalTokens: data?.usage?.total_tokens || 400,
+            status: 'success'
+          });
+        }
         return stripThinkTags(content);
       }
+      if (isFallback) {
+        liveErrorMsg = data?.error || data?.fallbackReason || 'Live Groq AI is unavailable or the configured API key is invalid.';
+      }
+    } else {
+      liveErrorMsg = data?.error || data?.message || `Groq proxy error (${response.status})`;
     }
   } catch (err: any) {
     aiCircuitBreaker.recordFailure();
+    liveErrorMsg = err?.message || 'Network failure connecting to AI service.';
   }
 
-  // 2. Primary Groq Server Proxy (uses server Groq API Key or DB config)
+  // 2. Secondary Fallback to Gemini API if available
   try {
-    const localRes = await fetch('/api/groq-chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages })
-    });
-    if (localRes.ok) {
-      const data = await localRes.json();
-      const textVal = data?.choices?.[0]?.message?.content || data?.text || data?.content;
-      if (textVal) {
-        aiCircuitBreaker.recordSuccess();
-        return stripThinkTags(textVal);
-      }
-    }
-  } catch {
-    aiCircuitBreaker.recordFailure();
-  }
-
-  // 3. Secondary Fallback to Gemini API if available
-  try {
-    const geminiRes = await callGeminiAPI(messages);
+    const geminiRes = await callGeminiAPI(messageList);
     if (geminiRes) {
       aiCircuitBreaker.recordSuccess();
       return stripThinkTags(geminiRes);
@@ -480,9 +492,13 @@ export const callGroqAPI = async (messages: any, model = 'openai/gpt-oss-120b', 
     aiCircuitBreaker.recordFailure();
   }
 
-  // 4. Circuit Breaker / Admin-Manual Fallback Reasoning Engine
+  if (options?.requireLiveAi) {
+    throw new Error(liveErrorMsg || 'No live Groq API key is configured or reachable.');
+  }
+
+  // 3. Offline/Resilient Student Heuristic Fallback (only when requireLiveAi is false)
   // Generates structured Markdown responses or JSON schemas cleanly so students never see broken errors
-  const lastUserMsg = messages.filter(m => m.role === 'user').pop()?.content || '';
+  const lastUserMsg = messageList.filter(m => m.role === 'user').pop()?.content || '';
   
   if (lastUserMsg.includes('JSON') || lastUserMsg.includes('json') || lastUserMsg.includes('array') || lastUserMsg.includes('flashcard') || lastUserMsg.includes('Flashcard')) {
     if (lastUserMsg.toLowerCase().includes('flashcard') || lastUserMsg.toLowerCase().includes('front') || lastUserMsg.toLowerCase().includes('pairs')) {

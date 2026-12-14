@@ -9,12 +9,7 @@ import { DashboardOverview } from '@/components/admin/DashboardOverview';
 import { OrphanedEntriesScanner } from '@/components/admin/OrphanedEntriesScanner';
 import { QuickStats } from '@/components/admin/QuickStats';
 import { GroqLiveQuotaWidget } from '@/components/GroqLiveQuotaWidget';
-import { FlowValidatorStatusWidget } from '@/components/admin/FlowValidatorStatusWidget';
-import { FlowValidatorTestCoverageCard } from '@/components/admin/FlowValidatorTestCoverageCard';
-import { FlowValidatorHistoricalChart } from '@/components/admin/FlowValidatorHistoricalChart';
-import { CbtResourceMonitorCard } from '@/components/admin/CbtResourceMonitorCard';
 import { RealtimeUsageQuotaMonitor } from '@/components/admin/RealtimeUsageQuotaMonitor';
-import { CbtSessionSnapshotViewer } from '@/components/admin/CbtSessionSnapshotViewer';
 import { getSubjectQuestionCountsAggregation } from '@/utils/subjectUtils';
 
 export const DashboardTab = () => {
@@ -288,21 +283,6 @@ export const DashboardTab = () => {
 
       {/* Real-time System Storage, Database, SMTP & AI Quota Monitor & Limits */}
       <RealtimeUsageQuotaMonitor />
-
-      {/* CBT Engine Browser Memory & Network Latency Resource Monitor */}
-      <CbtResourceMonitorCard currentModule="CBT Engine Practice & Exam Suite" />
-
-      {/* CBT Session Snapshot Inspector & Reproduction Player */}
-      <CbtSessionSnapshotViewer />
-
-      {/* Real-time FlowValidator Engine Status */}
-      <FlowValidatorStatusWidget />
-
-      {/* CBT Test Coverage Summary Card */}
-      <FlowValidatorTestCoverageCard />
-
-      {/* Historical Reliability Trend Chart (30-Day Recharts Engine) */}
-      <FlowValidatorHistoricalChart />
 
       {/* Real-time QuickStats Repository Counters */}
       <QuickStats />

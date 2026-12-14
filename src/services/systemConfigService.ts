@@ -52,9 +52,22 @@ export const testGroqKeyLive = async (apiKey: string, model?: string) => {
   };
 };
 
+const DEPRECATED_OR_INVALID_GROQ_MODELS: Record<string, string> = {
+  'qwen/qwen3.8-27b': 'qwen/qwen3-32b',
+  'qwen/qwen3.6-27b': 'qwen/qwen3-32b',
+  'qwen3.8-27b': 'qwen/qwen3-32b',
+  'qwen3.6-27b': 'qwen/qwen3-32b',
+};
+
+export function normalizeGroqModelClient(model?: string | null): string {
+  const m = String(model || '').trim();
+  if (!m) return 'llama-3.3-70b-versatile';
+  return DEPRECATED_OR_INVALID_GROQ_MODELS[m] || m;
+}
+
 const DEFAULT_GROQ_CONFIG: GroqSystemConfig = {
   apiKey: '',
-  defaultModel: 'openai/gpt-oss-120b',
+  defaultModel: 'llama-3.3-70b-versatile',
   monthlyTokenLimit: 5000000,
   systemPrompt: 'You are Scholars Resort AI, a world-class Nigerian UTME and WASSCE academic tutor specialized in JAMB syllabus, step-by-step problem breakdown, and student mentorship.',
   temperature: 0.7
@@ -97,7 +110,13 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
     if (res.ok) {
       const data = await res.json();
       if (data.configs) {
-        if (data.configs.groq) result.groq = { ...result.groq, ...data.configs.groq };
+        if (data.configs.groq) {
+          result.groq = {
+            ...result.groq,
+            ...data.configs.groq,
+            defaultModel: normalizeGroqModelClient(data.configs.groq.defaultModel)
+          };
+        }
         if (data.configs.smtp) result.smtp = { ...result.smtp, ...data.configs.smtp };
         if (data.configs.platform) result.platform = { ...result.platform, ...data.configs.platform };
         return result;
@@ -108,7 +127,6 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
   // 2. Direct Supabase Query fallback from authoritative admin_settings table
   try {
     const { safeSupabaseQuery } = await import('@/lib/safeSupabase');
-    // Check authoritative admin_settings table safely
     const adminRes = await safeSupabaseQuery<any[]>(
       supabase.from('admin_settings').select('*'),
       { contextName: 'SystemConfigService.admin_settings', fallbackValue: [] }
@@ -118,6 +136,7 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
       adminRows.forEach((row: any) => {
         if (row.setting_key === 'ai_api_keys' && row.setting_value) {
           if (row.setting_value.groq && !result.groq.apiKey) result.groq.apiKey = row.setting_value.groq;
+          if (row.setting_value.default_model) result.groq.defaultModel = normalizeGroqModelClient(row.setting_value.default_model);
         }
         if (row.setting_key === 'api_keys' && row.setting_value) {
           const v = row.setting_value;
@@ -127,6 +146,12 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
           if (v.smtp_pass && !result.smtp.pass) result.smtp.pass = v.smtp_pass;
           if (v.smtp_from) result.smtp.from = v.smtp_from;
           if (v.groq && !result.groq.apiKey) result.groq.apiKey = v.groq;
+        }
+        if (row.setting_key === 'system_config' && row.setting_value?.groq) {
+          const g = row.setting_value.groq;
+          if (g.apiKey && !result.groq.apiKey) result.groq.apiKey = g.apiKey;
+          if (g.defaultModel) result.groq.defaultModel = normalizeGroqModelClient(g.defaultModel);
+          if (g.monthlyTokenLimit) result.groq.monthlyTokenLimit = Number(g.monthlyTokenLimit) || 5000000;
         }
         if (row.setting_key === 'maintenance_mode' && row.setting_value) {
           result.platform.maintenanceMode = !!row.setting_value.enabled;
@@ -158,6 +183,7 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
     result.groq.apiKey = import.meta.env.VITE_GROQ_API_KEY || '';
   }
 
+  result.groq.defaultModel = normalizeGroqModelClient(result.groq.defaultModel);
   return result;
 }
 
@@ -166,79 +192,116 @@ export async function fetchAllSystemConfigs(): Promise<FullSystemConfig> {
  */
 export async function saveAllSystemConfigs(configs: FullSystemConfig): Promise<{ success: boolean; error?: string }> {
   try {
-    // 0. Cache to Secure IndexedDB via ApiKeyManager for instantaneous client access
+    const normalizedModel = normalizeGroqModelClient(configs.groq?.defaultModel);
+    const sanitizedConfigs: FullSystemConfig = {
+      ...configs,
+      groq: {
+        ...configs.groq,
+        apiKey: String(configs.groq?.apiKey || '').trim(),
+        defaultModel: normalizedModel
+      }
+    };
+
+    // 0. Sync Secure IndexedDB via ApiKeyManager and localStorage
     try {
-      if (configs.groq?.apiKey) {
-        await ApiKeyManager.setGroqApiKey(configs.groq.apiKey.trim());
+      if (sanitizedConfigs.groq.apiKey) {
+        await ApiKeyManager.setGroqApiKey(sanitizedConfigs.groq.apiKey);
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('groq_api_key', sanitizedConfigs.groq.apiKey);
+        }
+      } else {
+        await ApiKeyManager.removeGroqApiKey().catch(() => {});
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('groq_api_key');
+        }
       }
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('system_config', JSON.stringify(configs));
+        localStorage.setItem('system_config', JSON.stringify(sanitizedConfigs));
       }
     } catch {}
 
     // 1. Post to Server-Side API Endpoint for immediate runtime synchronization
     let apiSuccess = false;
+    let apiErrorMsg = '';
     try {
       const apiRes = await authFetch(getApiUrl('/api/admin/system-configs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(configs)
+        body: JSON.stringify(sanitizedConfigs)
       });
 
-      if (apiRes.ok) {
-        const data = await apiRes.json().catch(() => ({}));
-        if (data.success) {
-          apiSuccess = true;
-        }
+      const data = await apiRes.json().catch(() => ({}));
+      if (apiRes.ok && data.success) {
+        apiSuccess = true;
+      } else {
+        apiErrorMsg = data?.error || `HTTP ${apiRes.status}`;
       }
-    } catch (apiErr) {
+    } catch (apiErr: any) {
+      apiErrorMsg = apiErr?.message || 'Server API unavailable';
       console.warn('[SystemConfigService] API save notice:', apiErr);
     }
 
     // 2. Direct admin_settings table upserts
+    let supabaseSuccess = false;
+    let supabaseErrorMsg = '';
     try {
-      await supabase.from('admin_settings').upsert([
+      const { error: sbError } = await supabase.from('admin_settings').upsert([
         {
           setting_key: 'ai_api_keys',
-          setting_value: { groq: configs.groq.apiKey, default_model: configs.groq.defaultModel || 'openai/gpt-oss-120b' },
+          setting_value: { groq: sanitizedConfigs.groq.apiKey, default_model: normalizedModel },
           updated_at: new Date().toISOString()
         },
         {
           setting_key: 'api_keys',
           setting_value: {
-            smtp_host: configs.smtp.host,
-            smtp_port: configs.smtp.port,
-            smtp_user: configs.smtp.user,
-            smtp_pass: configs.smtp.pass,
-            smtp_from: configs.smtp.from,
-            groq: configs.groq.apiKey
+            smtp_host: sanitizedConfigs.smtp.host,
+            smtp_port: sanitizedConfigs.smtp.port,
+            smtp_user: sanitizedConfigs.smtp.user,
+            smtp_pass: sanitizedConfigs.smtp.pass,
+            smtp_from: sanitizedConfigs.smtp.from,
+            groq: sanitizedConfigs.groq.apiKey
           },
           updated_at: new Date().toISOString()
         },
         {
           setting_key: 'maintenance_mode',
           setting_value: {
-            enabled: configs.platform.maintenanceMode,
-            message: configs.platform.maintenanceMessage
+            enabled: sanitizedConfigs.platform.maintenanceMode,
+            message: sanitizedConfigs.platform.maintenanceMessage
           },
           updated_at: new Date().toISOString()
         },
         {
           setting_key: 'feature_toggles',
           setting_value: {
-            cbt_enabled: configs.platform.cbtEnabled,
-            tournaments_enabled: configs.platform.tournamentsEnabled,
-            study_rooms_enabled: configs.platform.studyRoomsEnabled
+            cbt_enabled: sanitizedConfigs.platform.cbtEnabled,
+            tournaments_enabled: sanitizedConfigs.platform.tournamentsEnabled,
+            study_rooms_enabled: sanitizedConfigs.platform.studyRoomsEnabled
           },
           updated_at: new Date().toISOString()
         },
         {
           setting_key: 'system_config',
-          setting_value: configs,
+          setting_value: sanitizedConfigs,
           updated_at: new Date().toISOString()
         }
       ], { onConflict: 'setting_key' });
-    } catch (_) {}
+
+      if (!sbError) {
+        supabaseSuccess = true;
+      } else {
+        supabaseErrorMsg = sbError.message;
+      }
+    } catch (sbErr: any) {
+      supabaseErrorMsg = sbErr?.message || 'Supabase upsert failed';
+    }
+
+    if (!apiSuccess && !supabaseSuccess) {
+      return {
+        success: false,
+        error: `Could not persist settings (${apiErrorMsg || 'Server save failed'}; ${supabaseErrorMsg || 'Database save failed'})`
+      };
+    }
 
     return { success: true };
   } catch (err: any) {
@@ -250,17 +313,22 @@ export async function saveAllSystemConfigs(configs: FullSystemConfig): Promise<{
 /**
  * Test GROQ API key in real-time
  */
-export async function testGroqConnection(apiKey: string, model: string = 'openai/gpt-oss-120b'): Promise<{ ok: boolean; latencyMs?: number; message?: string }> {
+export async function testGroqConnection(apiKey: string, model: string = 'llama-3.3-70b-versatile'): Promise<{ ok: boolean; latencyMs?: number; message?: string; testedModel?: string }> {
   try {
     const res = await authFetch('/api/admin/test-groq', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey, model })
+      body: JSON.stringify({ apiKey, model: normalizeGroqModelClient(model) })
     });
 
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
-      return { ok: true, latencyMs: data.latencyMs, message: data.message || 'GROQ API connection verified successfully!' };
+      return {
+        ok: true,
+        latencyMs: data.latencyMs,
+        testedModel: data.testedModel,
+        message: data.message || 'GROQ API connection verified successfully!'
+      };
     }
 
     return { ok: false, message: data.message || data.error || 'Failed to verify GROQ API key.' };

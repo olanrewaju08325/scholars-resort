@@ -160,6 +160,7 @@ export default function ForgotPassword() {
 
     try {
       let isVerified = false;
+      let authPasswordUpdated = false;
 
       // 1. Try dedicated backend verify-otp endpoint
       try {
@@ -175,6 +176,7 @@ export default function ForgotPassword() {
         const data = await response.json();
         if (data.success) {
           isVerified = true;
+          authPasswordUpdated = Boolean(data.authPasswordUpdated);
         }
       } catch (backendErr) {
         console.warn('Backend verify-otp notice, falling back:', backendErr);
@@ -199,7 +201,6 @@ export default function ForgotPassword() {
                 const now = Date.now();
                 if (now - createdAtTime <= 20 * 60 * 1000 || (meta.expires_at && now <= meta.expires_at)) {
                   isVerified = true;
-                  // Mark log as used
                   await supabase.from('communication_logs').update({
                     metadata: { ...meta, used: true }
                   }).eq('id', log.id);
@@ -241,20 +242,33 @@ export default function ForgotPassword() {
         return;
       }
 
-      // 4. Update Supabase Auth user password
-      try {
-        const { error: authErr } = await supabase.auth.updateUser({ password });
-        if (authErr) {
-          console.info('Supabase auth session update notice:', authErr.message);
-        }
-      } catch (_) {}
+      // 4. Only call supabase.auth.updateUser if an authenticated/recovery session actually exists
+      if (!authPasswordUpdated) {
+        try {
+          const { data: sessData } = await supabase.auth.getSession();
+          if (sessData?.session?.user) {
+            const { error: authErr } = await supabase.auth.updateUser({ password });
+            if (!authErr) {
+              authPasswordUpdated = true;
+            }
+          } else {
+            // Dispatch official Supabase recovery email link pointing to /reset-password
+            await supabase.auth.resetPasswordForEmail(cleanEmail, {
+              redirectTo: `${window.location.origin}/reset-password`
+            });
+          }
+        } catch (_) {}
+      }
 
-      // 5. Log successful password reset in activity_logs
+      // 5. Log password reset verification in activity_logs
       try {
         await supabase.from('activity_logs').insert({
           activity_type: 'password_reset',
-          action: `Password reset via 6-digit OTP for ${cleanEmail}`,
-          metadata: { details: `Successful PIN verification and password update for ${cleanEmail}` },
+          action: `Password reset verified via 6-digit OTP for ${cleanEmail}`,
+          metadata: {
+            details: `OTP verified for ${cleanEmail}`,
+            authPasswordUpdated
+          },
           created_at: new Date().toISOString()
         });
       } catch (_) {}
@@ -263,7 +277,11 @@ export default function ForgotPassword() {
       sessionStorage.removeItem('scholars_recovery_email');
 
       setStep('completed');
-      toast.success('Password successfully reset! You can now log in.');
+      if (authPasswordUpdated) {
+        toast.success('Password successfully reset! You can now log in.');
+      } else {
+        toast.info('OTP verified! Please click the secure confirmation link sent to your email inbox to finalize your new password.');
+      }
     } catch (err: any) {
       console.error('Password reset verify error:', err);
       toast.error(err.message || 'Failed to reset password. Please try again.');

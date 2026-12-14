@@ -50,6 +50,10 @@ export interface PlatformPricingConfig {
   bankName: string;
   accountNumber: string;
   accountName: string;
+  earlyBirdEnabled?: boolean;
+  earlyBirdPrice?: number;
+  earlyBirdLimit?: number;
+  earlyBirdLabel?: string;
 }
 
 const DEFAULT_PRIZE_CONFIG: LeaderboardPrizeConfig = {
@@ -76,6 +80,10 @@ const DEFAULT_PLATFORM_PRICING: PlatformPricingConfig = {
   bankName: 'Moniepoint MCB',
   accountNumber: '9032517376',
   accountName: 'Olamide Olanrewaju Abdulmuiz',
+  earlyBirdEnabled: true,
+  earlyBirdPrice: 500,
+  earlyBirdLimit: 20,
+  earlyBirdLabel: 'First 20 Scholars Launch Promo',
 };
 
 const DEFAULT_MOCK_CONFIG: WeeklyMockConfig = {
@@ -97,6 +105,7 @@ export const LeaderboardPrizesAdminTab: React.FC = () => {
   const [prizeConfig, setPrizeConfig] = useState<LeaderboardPrizeConfig>(DEFAULT_PRIZE_CONFIG);
   const [mockConfig, setMockConfig] = useState<WeeklyMockConfig>(DEFAULT_MOCK_CONFIG);
   const [pricingConfig, setPricingConfig] = useState<PlatformPricingConfig>(DEFAULT_PLATFORM_PRICING);
+  const [paidUsersCount, setPaidUsersCount] = useState<number>(0);
   const [topStudents, setTopStudents] = useState<any[]>([]);
 
   const loadSettings = async () => {
@@ -112,13 +121,13 @@ export const LeaderboardPrizesAdminTab: React.FC = () => {
         }
       } catch {}
 
-      // 2. Fetch platform pricing from server
+      // 2. Fetch platform pricing & live slot status from server
       try {
-        const res = await authFetch(getApiUrl('/api/settings/platform_pricing'));
+        const res = await authFetch(getApiUrl('/api/pricing/status'));
         const json = await res.json();
-        if (json?.success && json.value) {
-          const parsed = typeof json.value === 'string' ? JSON.parse(json.value) : json.value;
-          setPricingConfig({ ...DEFAULT_PLATFORM_PRICING, ...parsed });
+        if (json?.success && json.pricing) {
+          setPricingConfig({ ...DEFAULT_PLATFORM_PRICING, ...json.pricing });
+          setPaidUsersCount(Number(json.pricing.paidUsersCount || 0));
         }
       } catch {}
 
@@ -741,6 +750,91 @@ export const LeaderboardPrizesAdminTab: React.FC = () => {
                 onChange={(e) => setPricingConfig({ ...pricingConfig, planName: e.target.value })}
                 placeholder="e.g. One-Time Full Access"
               />
+            </div>
+          </div>
+
+          {/* Early-Bird First N Scholars Launch Promo */}
+          <div className="mt-4 p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-500" />
+                  First-N Scholars Early-Bird Promo (Auto-Reverts After Limit)
+                </h4>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Automatically charge a discounted launch fee for the first {pricingConfig.earlyBirdLimit ?? 20} paying students, then revert to ₦{(pricingConfig.price || 3000).toLocaleString()}.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setPricingConfig({
+                      ...pricingConfig,
+                      earlyBirdEnabled: true,
+                      earlyBirdPrice: 500,
+                      earlyBirdLimit: 20,
+                      earlyBirdLabel: 'First 20 Scholars Launch Promo',
+                    })
+                  }
+                  className="text-xs border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                >
+                  Apply First 20 @ ₦500
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    checked={pricingConfig.earlyBirdEnabled ?? true}
+                    onCheckedChange={(checked) => setPricingConfig({ ...pricingConfig, earlyBirdEnabled: checked })}
+                  />
+                  <span className="text-xs font-semibold">
+                    {pricingConfig.earlyBirdEnabled ?? true ? 'Active' : 'Off'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <Label className="text-xs font-semibold mb-1 block">Promo Fee (₦)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={pricingConfig.earlyBirdPrice ?? 500}
+                  onChange={(e) => setPricingConfig({ ...pricingConfig, earlyBirdPrice: Math.max(0, Number(e.target.value) || 0) })}
+                  className="font-bold text-sm"
+                />
+              </div>
+              <div>
+                <Label className="text-xs font-semibold mb-1 block">First N Paying Users Limit</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={pricingConfig.earlyBirdLimit ?? 20}
+                  onChange={(e) => setPricingConfig({ ...pricingConfig, earlyBirdLimit: Math.max(1, Number(e.target.value) || 1) })}
+                  className="font-bold text-sm"
+                />
+              </div>
+              <div>
+                <Label className="text-xs font-semibold mb-1 block">Promo Banner Title</Label>
+                <Input
+                  value={pricingConfig.earlyBirdLabel ?? 'First 20 Scholars Launch Promo'}
+                  onChange={(e) => setPricingConfig({ ...pricingConfig, earlyBirdLabel: e.target.value })}
+                  placeholder="First 20 Scholars Launch Promo"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs pt-1 border-t border-emerald-500/20">
+              <span className="text-muted-foreground">
+                Live Paid Students: <strong className="text-foreground">{paidUsersCount}</strong> / {pricingConfig.earlyBirdLimit ?? 20} slots claimed
+              </span>
+              <span className="font-bold text-emerald-500">
+                {(pricingConfig.earlyBirdEnabled ?? true) && paidUsersCount < (pricingConfig.earlyBirdLimit ?? 20)
+                  ? `Currently charging ₦${(pricingConfig.earlyBirdPrice ?? 500).toLocaleString()} (${Math.max(0, (pricingConfig.earlyBirdLimit ?? 20) - paidUsersCount)} slots left)`
+                  : `Currently charging regular ₦${(pricingConfig.price || 3000).toLocaleString()}`}
+              </span>
             </div>
           </div>
         </CardContent>

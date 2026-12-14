@@ -4,11 +4,12 @@ import { QuestionBankTab } from '@/pages/admin-tabs/QuestionBankTab';
 import { VisualQuestionDiagramStudio } from '@/components/admin/VisualQuestionDiagramStudio';
 import { ContentStudioTab } from '@/pages/admin-tabs/ContentStudioTab';
 import { MissingDiagramAuditTab } from '@/components/admin/MissingDiagramAuditTab';
+import { SubjectMismatchAuditPanel } from '@/components/admin/SubjectMismatchAuditPanel';
 import { authFetch } from '@/lib/apiAuth';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 
-export type ContentSubView = 'questions' | 'visual-studio' | 'missing-diagrams' | 'studio';
+export type ContentSubView = 'questions' | 'visual-studio' | 'missing-diagrams' | 'subject-audit' | 'studio';
 
 interface UnifiedContentContextType {
   activeSubView: ContentSubView;
@@ -167,6 +168,17 @@ export function UnifiedContentManager() {
             </button>
 
             <button
+              onClick={() => setActiveSubView('subject-audit')}
+              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold transition-all ${
+                activeSubView === 'subject-audit'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              }`}
+            >
+              <Compass className="w-4 h-4 text-rose-400" /> Subject & CRS Audit
+            </button>
+
+            <button
               onClick={() => setActiveSubView('studio')}
               className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold transition-all ${
                 activeSubView === 'studio'
@@ -187,8 +199,9 @@ export function UnifiedContentManager() {
         {/* Module Content Area */}
         <div className="min-w-0 w-full bg-slate-950/40 rounded-xl p-1">
           {activeSubView === 'visual-studio' && <VisualQuestionDiagramStudio />}
-          {activeSubView === 'questions' && <QuestionBankTab />}
+          {activeSubView === 'questions' && <QuestionBankTab onOpenSubjectAudit={() => setActiveSubView('subject-audit')} />}
           {activeSubView === 'missing-diagrams' && <MissingDiagramAuditTab />}
+          {activeSubView === 'subject-audit' && <SubjectMismatchAuditPanel />}
           {activeSubView === 'studio' && <ContentStudioTab />}
         </div>
       </div>

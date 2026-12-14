@@ -96,6 +96,7 @@ export class QuestionFlowService {
       daily_quiz: config.count || 15,
       past_questions: config.count || 40,
       ai_generated_mock: config.count || 180,
+      novel_drill: config.count || 20,
     };
 
     const targetCount = config.count || defaultCounts[config.mode] || 20;
@@ -131,18 +132,28 @@ export class QuestionFlowService {
               if (config.subjectId && config.subjectId !== 'all') {
                 const matchedIds = await resolveSubjectIdsByNameOrAlias(config.subjectId);
                 const validUuids = matchedIds.filter(isUUID);
-                if (validUuids.length > 0) {
+                if (validUuids.length === 0) {
+                  isMistakeFallbackNeeded = true;
+                } else {
                   query = query.in('subject_id', validUuids);
+                  const { data: failedQs, error: failedQsError } = await query.limit(targetCount);
+                  if (!failedQsError && failedQs && failedQs.length > 0) {
+                    rawQuestions = failedQs;
+                    subjectsQueried.push('Mistake Review');
+                  } else {
+                    isMistakeFallbackNeeded = true;
+                    warnings.push(`No specific details found for user's failed questions, falling back to standard questions.`);
+                  }
                 }
-              }
-
-              const { data: failedQs, error: failedQsError } = await query.limit(targetCount);
-              if (!failedQsError && failedQs && failedQs.length > 0) {
-                rawQuestions = failedQs;
-                subjectsQueried.push('Mistake Review');
               } else {
-                isMistakeFallbackNeeded = true;
-                warnings.push(`No specific details found for user's failed questions, falling back to standard questions.`);
+                const { data: failedQs, error: failedQsError } = await query.limit(targetCount);
+                if (!failedQsError && failedQs && failedQs.length > 0) {
+                  rawQuestions = failedQs;
+                  subjectsQueried.push('Mistake Review');
+                } else {
+                  isMistakeFallbackNeeded = true;
+                  warnings.push(`No specific details found for user's failed questions, falling back to standard questions.`);
+                }
               }
             } else {
               isMistakeFallbackNeeded = true;
@@ -206,18 +217,28 @@ export class QuestionFlowService {
                   if (config.subjectId && config.subjectId !== 'all') {
                     const matchedIds = await resolveSubjectIdsByNameOrAlias(config.subjectId);
                     const validUuids = matchedIds.filter(isUUID);
-                    if (validUuids.length > 0) {
+                    if (validUuids.length === 0) {
+                      isMistakeFallbackNeeded = true;
+                    } else {
                       query = query.in('subject_id', validUuids);
+                      const { data: weakQs, error: weakQsError } = await query.limit(targetCount);
+                      if (!weakQsError && weakQs && weakQs.length > 0) {
+                        rawQuestions = weakQs;
+                        subjectsQueried.push('Adaptive Weakness Focus');
+                        isMistakeFallbackNeeded = false;
+                      } else {
+                        isMistakeFallbackNeeded = true;
+                      }
                     }
-                  }
-
-                  const { data: weakQs, error: weakQsError } = await query.limit(targetCount);
-                  if (!weakQsError && weakQs && weakQs.length > 0) {
-                    rawQuestions = weakQs;
-                    subjectsQueried.push('Adaptive Weakness Focus');
-                    isMistakeFallbackNeeded = false;
                   } else {
-                    isMistakeFallbackNeeded = true;
+                    const { data: weakQs, error: weakQsError } = await query.limit(targetCount);
+                    if (!weakQsError && weakQs && weakQs.length > 0) {
+                      rawQuestions = weakQs;
+                      subjectsQueried.push('Adaptive Weakness Focus');
+                      isMistakeFallbackNeeded = false;
+                    } else {
+                      isMistakeFallbackNeeded = true;
+                    }
                   }
                 } else {
                   isMistakeFallbackNeeded = true;
@@ -256,18 +277,28 @@ export class QuestionFlowService {
               if (config.subjectId && config.subjectId !== 'all') {
                 const matchedIds = await resolveSubjectIdsByNameOrAlias(config.subjectId);
                 const validUuids = matchedIds.filter(isUUID);
-                if (validUuids.length > 0) {
+                if (validUuids.length === 0) {
+                  isMistakeFallbackNeeded = true;
+                } else {
                   query = query.in('subject_id', validUuids);
+                  const { data: revQs, error: revError } = await query.limit(targetCount);
+                  if (!revError && revQs && revQs.length > 0) {
+                    rawQuestions = revQs;
+                    subjectsQueried.push('Revision Mode (Past Attempts)');
+                    isMistakeFallbackNeeded = false;
+                  } else {
+                    isMistakeFallbackNeeded = true;
+                  }
                 }
-              }
-
-              const { data: revQs, error: revError } = await query.limit(targetCount);
-              if (!revError && revQs && revQs.length > 0) {
-                rawQuestions = revQs;
-                subjectsQueried.push('Revision Mode (Past Attempts)');
-                isMistakeFallbackNeeded = false;
               } else {
-                isMistakeFallbackNeeded = true;
+                const { data: revQs, error: revError } = await query.limit(targetCount);
+                if (!revError && revQs && revQs.length > 0) {
+                  rawQuestions = revQs;
+                  subjectsQueried.push('Revision Mode (Past Attempts)');
+                  isMistakeFallbackNeeded = false;
+                } else {
+                  isMistakeFallbackNeeded = true;
+                }
               }
             } else {
               isMistakeFallbackNeeded = true;
@@ -292,39 +323,38 @@ export class QuestionFlowService {
             const matchedIds = await resolveSubjectIdsByNameOrAlias(subId);
             const validUuids = matchedIds.filter(isUUID);
 
-            let query = supabase
-              .from('questions')
-              .select(QUESTION_SELECT_FIELDS)
-              .eq('is_active', true);
-
-            if (validUuids.length > 0) {
-              query = query.in('subject_id', validUuids);
-            }
-
-            if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
-              query = query.eq('difficulty', config.difficulty);
-            }
-
-            const { data, error } = await query.limit(Math.max(targetCount * 3, 100));
-
-            if (error) {
-              warnings.push(`Supabase error fetching Subject Practice questions: ${error.message}`);
-            } else if (data && data.length > 0) {
-              rawQuestions = data;
-            } else if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
-              // If selected difficulty has insufficient questions, fall back to general subject questions
-              let generalQuery = supabase
+            if (validUuids.length === 0) {
+              warnings.push(`Strict subject filter: no database subject record matched "${canonical}".`);
+            } else {
+              let query = supabase
                 .from('questions')
                 .select(QUESTION_SELECT_FIELDS)
-                .eq('is_active', true);
+                .eq('is_active', true)
+                .in('subject_id', validUuids);
 
-              if (validUuids.length > 0) {
-                generalQuery = generalQuery.in('subject_id', validUuids);
+              if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
+                query = query.eq('difficulty', config.difficulty);
               }
-              const { data: generalData } = await generalQuery.limit(Math.max(targetCount * 3, 100));
-              if (generalData && generalData.length > 0) {
-                rawQuestions = generalData;
-                warnings.push(`Specific ${config.difficulty} difficulty questions being expanded for ${canonical}; presenting standard difficulty set.`);
+
+              const { data, error } = await query.limit(Math.max(targetCount * 3, 100));
+
+              if (error) {
+                warnings.push(`Supabase error fetching Subject Practice questions: ${error.message}`);
+              } else if (data && data.length > 0) {
+                rawQuestions = data;
+              } else if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
+                // If selected difficulty has insufficient questions, fall back to general questions WITHIN THE SAME SUBJECT
+                const generalQuery = supabase
+                  .from('questions')
+                  .select(QUESTION_SELECT_FIELDS)
+                  .eq('is_active', true)
+                  .in('subject_id', validUuids);
+
+                const { data: generalData } = await generalQuery.limit(Math.max(targetCount * 3, 100));
+                if (generalData && generalData.length > 0) {
+                  rawQuestions = generalData;
+                  warnings.push(`Specific ${config.difficulty} difficulty questions being expanded for ${canonical}; presenting standard difficulty set.`);
+                }
               }
             }
 
@@ -366,10 +396,15 @@ export class QuestionFlowService {
               // Fallback to general subject questions if no specific novel questions exist yet
               const matchedIds = await resolveSubjectIdsByNameOrAlias(targetSubject);
               const validUuids = matchedIds.filter(isUUID);
-              let query = supabase.from('questions').select(QUESTION_SELECT_FIELDS).eq('is_active', true);
-              if (validUuids.length > 0) query = query.in('subject_id', validUuids);
-              const { data } = await query.limit(targetCount || 20);
-              rawQuestions = data || [];
+              if (validUuids.length > 0) {
+                const { data } = await supabase
+                  .from('questions')
+                  .select(QUESTION_SELECT_FIELDS)
+                  .eq('is_active', true)
+                  .in('subject_id', validUuids)
+                  .limit(targetCount || 20);
+                rawQuestions = data || [];
+              }
             }
             break;
           }
@@ -382,14 +417,21 @@ export class QuestionFlowService {
             const matchedSubIds = await resolveSubjectIdsByNameOrAlias(subId);
             const validSubUuids = matchedSubIds.filter(isUUID);
 
+            if (validSubUuids.length === 0) {
+              warnings.push(`Strict topic filter: no database subject record matched "${canonical}".`);
+              rawQuestions = [];
+              break;
+            }
+
             let retrieved: any[] = [];
 
-            // 1. If topicId is a UUID, try direct database match first
+            // 1. If topicId is a UUID, enforce BOTH topic_id and subject_id match so cross-subject contamination is impossible
             if (config.topicId && config.topicId !== 'all' && isUUID(config.topicId)) {
               let query = supabase
                 .from('questions')
                 .select(QUESTION_SELECT_FIELDS)
                 .eq('is_active', true)
+                .in('subject_id', validSubUuids)
                 .eq('topic_id', config.topicId);
 
               if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
@@ -402,7 +444,7 @@ export class QuestionFlowService {
               }
             }
 
-            // 2. If no direct topic_id questions found, find topic name and do syllabus keyword + subject retrieval
+            // 2. If no direct topic_id questions found, find topic name and do syllabus keyword + strict subject retrieval
             if (retrieved.length === 0) {
               let topicName = '';
               if (config.topicId && config.topicId !== 'all') {
@@ -414,15 +456,12 @@ export class QuestionFlowService {
                 }
               }
 
-              // Fetch questions for this subject
+              // Fetch questions strictly for this subject
               let subjectQuery = supabase
                 .from('questions')
                 .select(QUESTION_SELECT_FIELDS)
-                .eq('is_active', true);
-
-              if (validSubUuids.length > 0) {
-                subjectQuery = subjectQuery.in('subject_id', validSubUuids);
-              }
+                .eq('is_active', true)
+                .in('subject_id', validSubUuids);
 
               if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
                 subjectQuery = subjectQuery.eq('difficulty', config.difficulty);
@@ -447,7 +486,6 @@ export class QuestionFlowService {
                   if (matchedByKeyword.length >= 5) {
                     retrieved = matchedByKeyword;
                   } else {
-                    // Combine keyword matched + other active questions from this subject so user always has questions
                     const remaining = subjectQuestions.filter(q => !matchedByKeyword.includes(q));
                     retrieved = [...matchedByKeyword, ...remaining];
                   }
@@ -473,9 +511,12 @@ export class QuestionFlowService {
               subjectsQueried.push(canonical);
               const matchedIds = await resolveSubjectIdsByNameOrAlias(subId);
               const validUuids = matchedIds.filter(isUUID);
-              if (validUuids.length > 0) {
-                query = query.in('subject_id', validUuids);
+              if (validUuids.length === 0) {
+                warnings.push(`Strict subject filter: no database subject record matched "${canonical}".`);
+                rawQuestions = [];
+                break;
               }
+              query = query.in('subject_id', validUuids);
             } else {
               subjectsQueried.push('General UTME');
             }
@@ -540,15 +581,16 @@ export class QuestionFlowService {
 
               const matchedIds = await resolveSubjectIdsByNameOrAlias(subjName);
               const validUuids = matchedIds.filter(isUUID);
+              if (validUuids.length === 0) {
+                warnings.push(`Strict subject filter: no database subject record matched "${subjName}".`);
+                return novelQs;
+              }
 
-              let subQuery = supabase
+              const subQuery = supabase
                 .from('questions')
                 .select(QUESTION_SELECT_FIELDS)
-                .eq('is_active', true);
-
-              if (validUuids.length > 0) {
-                subQuery = subQuery.in('subject_id', validUuids);
-              }
+                .eq('is_active', true)
+                .in('subject_id', validUuids);
 
               const { data, error } = await subQuery.limit(limit * 2);
               if (error) {
@@ -627,17 +669,16 @@ export class QuestionFlowService {
               const matchedIds = await resolveSubjectIdsByNameOrAlias(subjName);
               const validUuids = matchedIds.filter(isUUID);
 
-              let subQuery = supabase
-                .from('questions')
-                .select(QUESTION_SELECT_FIELDS)
-                .eq('is_active', true);
-
+              let dbPool: any[] = [];
               if (validUuids.length > 0) {
-                subQuery = subQuery.in('subject_id', validUuids);
+                const { data: dbData } = await supabase
+                  .from('questions')
+                  .select(QUESTION_SELECT_FIELDS)
+                  .eq('is_active', true)
+                  .in('subject_id', validUuids)
+                  .limit(totalNeeded * 2);
+                dbPool = (dbData || []).sort(() => Math.random() - 0.5);
               }
-
-              const { data: dbData } = await subQuery.limit(totalNeeded * 2);
-              const dbPool = (dbData || []).sort(() => Math.random() - 0.5);
 
               // 2. Synthesize AI questions if requested
               let aiQuestions: any[] = [];
@@ -707,14 +748,17 @@ export class QuestionFlowService {
             const matchedIds = await resolveSubjectIdsByNameOrAlias(subId);
             const validUuids = matchedIds.filter(isUUID);
 
+            if (validUuids.length === 0) {
+              warnings.push(`Strict subject filter: no database subject record matched "${canonical}".`);
+              rawQuestions = [];
+              break;
+            }
+
             let query = supabase
               .from('questions')
               .select(QUESTION_SELECT_FIELDS)
-              .eq('is_active', true);
-
-            if (validUuids.length > 0) {
-              query = query.in('subject_id', validUuids);
-            }
+              .eq('is_active', true)
+              .in('subject_id', validUuids);
 
             if (config.examYear && config.examYear !== 'all') {
               if (config.examYear === 'last_5') {
@@ -732,15 +776,13 @@ export class QuestionFlowService {
             } else if (data && data.length > 0) {
               rawQuestions = data;
             } else {
-              // If selected year has no questions yet, retrieve authentic UTME questions for this subject
-              let fallbackQuery = supabase
+              // If selected year has no questions yet, retrieve authentic UTME questions strictly within this subject
+              const fallbackQuery = supabase
                 .from('questions')
                 .select(QUESTION_SELECT_FIELDS)
-                .eq('is_active', true);
+                .eq('is_active', true)
+                .in('subject_id', validUuids);
 
-              if (validUuids.length > 0) {
-                fallbackQuery = fallbackQuery.in('subject_id', validUuids);
-              }
               const { data: fallbackData } = await fallbackQuery.limit(targetCount * 2);
               if (fallbackData && fallbackData.length > 0) {
                 rawQuestions = fallbackData;
@@ -781,7 +823,9 @@ export class QuestionFlowService {
               }
             } else {
               const subId = config.subjectId || 'use-of-english';
-              const matchedPack = findOfflinePackForSubject(subId, packs) || packList[0];
+              const matchedPack = subId === 'all'
+                ? (findOfflinePackForSubject(subId, packs) || packList[0])
+                : findOfflinePackForSubject(subId, packs);
               if (matchedPack && matchedPack.questions?.length > 0) {
                 rawQuestions = matchedPack.questions.map((q: any) => ({
                   ...q,
@@ -796,12 +840,25 @@ export class QuestionFlowService {
         }
       }
 
-      // Deduplicate rawQuestions by unique ID to enforce strictly distinct questions per set
+      // Deduplicate rawQuestions by unique ID and enforce strict canonical subject isolation on single-subject sessions
+      const isSingleSubjectMode =
+        (config.mode === 'subject_practice' || config.mode === 'topic_drill' || config.mode === 'past_questions' ||
+          (config.mode === 'speed_test' && config.subjectId && config.subjectId !== 'all')) &&
+        Boolean(config.subjectId && config.subjectId !== 'all');
+      const expectedCanonicalSubject = isSingleSubjectMode ? normalizeSubjectName(config.subjectId!) : '';
+
       const seenIds = new Set<string>();
       const uniqueRawQuestions = rawQuestions.filter(q => {
-        if (!q.id) return true;
-        if (seenIds.has(q.id)) return false;
-        seenIds.add(q.id);
+        if (q.id) {
+          if (seenIds.has(q.id)) return false;
+          seenIds.add(q.id);
+        }
+        if (isSingleSubjectMode && expectedCanonicalSubject) {
+          const rowSubName = q.subjects?.name || q.subject_name || '';
+          if (rowSubName && normalizeSubjectName(rowSubName) !== expectedCanonicalSubject) {
+            return false;
+          }
+        }
         return true;
       });
 
@@ -922,7 +979,9 @@ export class QuestionFlowService {
             }
           } else {
             const subId = config.subjectId || 'use-of-english';
-            const matchedPack = findOfflinePackForSubject(subId, packs) || packList[0];
+            const matchedPack = subId === 'all'
+              ? (findOfflinePackForSubject(subId, packs) || packList[0])
+              : findOfflinePackForSubject(subId, packs);
             if (matchedPack && matchedPack.questions?.length > 0) {
               emergencyQuestions = matchedPack.questions.slice(0, targetCount).map((q: any) => ({
                 ...q,

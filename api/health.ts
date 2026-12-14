@@ -19,12 +19,19 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const { data, error } = await supabase.from('profiles').select('id', { count: 'exact', head: true });
+    const dbCheckPromise = supabase
+      .from('profiles')
+      .select('id', { count: 'exact', head: true });
+    const timeoutPromise = new Promise<{ error: Error }>((resolve) =>
+      setTimeout(() => resolve({ error: new Error('Database ping timed out') }), 2500)
+    );
+
+    const { error } = await Promise.race([dbCheckPromise, timeoutPromise]);
 
     return res.status(200).json({
-      status: 'healthy',
+      status: error ? 'degraded' : 'healthy',
       uptime: process.uptime(),
-      database: error ? 'error' : 'connected',
+      database: error ? 'disconnected' : 'connected',
       error: error ? error.message : null,
       timestamp: new Date().toISOString(),
       environment: process.env.NODE_ENV || 'production',
@@ -32,9 +39,9 @@ export default async function handler(req: any, res: any) {
     });
   } catch (err: any) {
     return res.status(200).json({
-      status: 'healthy',
+      status: 'degraded',
       uptime: process.uptime(),
-      database: 'degraded',
+      database: 'disconnected',
       error: err?.message || String(err),
       timestamp: new Date().toISOString(),
       vercel: true

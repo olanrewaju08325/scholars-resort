@@ -10,13 +10,14 @@ export const useConfirm = () => {
     cancelText: 'Cancel',
     destructive: false,
     onConfirm: () => {},
+    onCancel: () => {},
   });
 
   const confirmAction = useCallback((
     title: string,
     message: string,
     onConfirm: () => void,
-    options?: { confirmText?: string; cancelText?: string; destructive?: boolean }
+    options?: { confirmText?: string; cancelText?: string; destructive?: boolean; onCancel?: () => void }
   ) => {
     setDialogState({
       title,
@@ -27,6 +28,10 @@ export const useConfirm = () => {
       onConfirm: () => {
         setIsOpen(false);
         onConfirm();
+      },
+      onCancel: () => {
+        setIsOpen(false);
+        options?.onCancel?.();
       }
     });
     setIsOpen(true);
@@ -41,7 +46,7 @@ export const useConfirm = () => {
       cancelText={dialogState.cancelText}
       destructive={dialogState.destructive}
       onConfirm={dialogState.onConfirm}
-      onCancel={() => setIsOpen(false)}
+      onCancel={dialogState.onCancel}
     />
   );
 

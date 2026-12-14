@@ -18,11 +18,7 @@ import type { DatabaseDiagnosticReport } from '@/services/databaseIntegrityDiagn
 import { supabase } from '@/lib/supabase';
 import { QuestionFlowService, type ModeAuditReport, type ExamMode, type QuestionFlowResult } from '@/services/questionFlowService';
 import { SchemaValidationReport } from '@/components/admin/SchemaValidationReport';
-import { FlowValidatorDashboard } from '@/components/admin/FlowValidatorDashboard';
-import { AISimulationTester } from '@/components/admin/AISimulationTester';
-import { AIBrandingAuditTester } from '@/components/admin/AIBrandingAuditTester';
 import { SubjectCoverageDashboard } from '@/components/admin/SubjectCoverageDashboard';
-import { BulkUploadIntegrationTesterComponent } from '@/components/admin/BulkUploadIntegrationTester';
 import { authFetch } from '@/lib/apiAuth';
 import { toast } from 'sonner';
 
@@ -30,7 +26,7 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
   const [report, setReport] = useState<DatabaseDiagnosticReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [repairing, setRepairing] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'issues' | 'tables' | 'breakdown' | 'coverage' | 'literature' | 'modes' | 'schema_migration' | 'flow_validator' | 'ai_branding_audit' | 'ai_simulation' | 'question_audit' | 'e2e_bulk_test'>('e2e_bulk_test');
+  const [activeTab, setActiveTab] = useState<'issues' | 'tables' | 'breakdown' | 'coverage' | 'literature' | 'modes' | 'schema_migration' | 'question_audit'>('issues');
   const [issueFilter, setIssueFilter] = useState<'all' | 'critical' | 'warning' | 'info'>('all');
   
   // Question Bank QA state
@@ -397,9 +393,9 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
           {/* Tabbed Section */}
           <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="w-full">
             <TabsList className="bg-card/60 border border-border/50 p-1 flex flex-wrap gap-1">
-              <TabsTrigger value="e2e_bulk_test" className="gap-2 text-xs text-emerald-400 font-bold">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                E2E Bulk Import Suite
+              <TabsTrigger value="issues" className="gap-2 text-xs">
+                <AlertTriangle className="w-4 h-4" />
+                Diagnostic Issues ({report.issues.length})
               </TabsTrigger>
               <TabsTrigger value="question_audit" className="gap-2 text-xs">
                 <ShieldCheck className="w-4 h-4 text-rose-400" />
@@ -409,10 +405,6 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
                 <Activity className="w-4 h-4 text-emerald-400" />
                 Mode Flows (4)
               </TabsTrigger>
-              <TabsTrigger value="flow_validator" className="gap-2 text-xs">
-                <Shield className="w-4 h-4 text-primary" />
-                FlowValidator Logs
-              </TabsTrigger>
               <TabsTrigger value="schema_migration" className="gap-2 text-xs">
                 <Database className="w-4 h-4 text-amber-400" />
                 Schema Consistency
@@ -420,18 +412,6 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
               <TabsTrigger value="coverage" className="gap-2 text-xs">
                 <BarChart3 className="w-4 h-4 text-cyan-400" />
                 Subject Content Coverage
-              </TabsTrigger>
-              <TabsTrigger value="ai_branding_audit" className="gap-2 text-xs">
-                <ShieldCheck className="w-4 h-4 text-purple-400" />
-                AI Branding Audit
-              </TabsTrigger>
-              <TabsTrigger value="ai_simulation" className="gap-2 text-xs">
-                <Sparkles className="w-4 h-4 text-blue-400" />
-                AI Simulation Test
-              </TabsTrigger>
-              <TabsTrigger value="issues" className="gap-2 text-xs">
-                <AlertTriangle className="w-4 h-4" />
-                Diagnostic Issues ({report.issues.length})
               </TabsTrigger>
               <TabsTrigger value="tables" className="gap-2 text-xs">
                 <Layers className="w-4 h-4" />
@@ -446,11 +426,6 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
                 Literature & Novels
               </TabsTrigger>
             </TabsList>
-
-            {/* E2E Bulk Import Integration Suite Tab */}
-            <TabsContent value="e2e_bulk_test" className="mt-6 space-y-4">
-              <BulkUploadIntegrationTesterComponent />
-            </TabsContent>
 
             {/* Diagnostic Issues Tab */}
             <TabsContent value="issues" className="mt-6 space-y-4">
@@ -1402,11 +1377,6 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
               </div>
             </TabsContent>
 
-            {/* FlowValidator Logs & Real-Time Query Trace */}
-            <TabsContent value="flow_validator" className="mt-6 space-y-4">
-              <FlowValidatorDashboard />
-            </TabsContent>
-
             {/* Schema Validation & Auto-Migration Report */}
             <TabsContent value="schema_migration" className="mt-6 space-y-4">
               <SchemaValidationReport />
@@ -1415,16 +1385,6 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
             {/* Subject Content Coverage Visualization */}
             <TabsContent value="coverage" className="mt-6 space-y-4">
               <SubjectCoverageDashboard />
-            </TabsContent>
-
-            {/* AI Branding Audit & Output Compliance */}
-            <TabsContent value="ai_branding_audit" className="mt-6 space-y-4">
-              <AIBrandingAuditTester />
-            </TabsContent>
-
-            {/* AI Simulation Test & Normalization Verifier */}
-            <TabsContent value="ai_simulation" className="mt-6 space-y-4">
-              <AISimulationTester />
             </TabsContent>
           </Tabs>
         </>

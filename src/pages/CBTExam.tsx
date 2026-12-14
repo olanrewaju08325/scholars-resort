@@ -336,28 +336,37 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
               // User deliberately launched a new past question drill or subject test -> clear previous stale mock
               await clearInterruptedExamSession(profile.id);
             } else {
-              // Ask user if they wish to resume unfinished general session
-              const wantsResume = window.confirm("We found an unfinished exam session. Would you like to resume your previous exam?");
-              if (wantsResume) {
-                const sanitizedQuestions = sanitizeQuestionList(activeInterrupted.questions);
-                setQuestions(sanitizedQuestions);
-                setAnswers(activeInterrupted.answers || {});
-                setFlagged(activeInterrupted.flagged || {});
-                setSessionStartedAt(activeInterrupted.startedAt);
-                setTimeLeft(activeInterrupted.timeLeft);
-                setCurrentQuestionIdx(activeInterrupted.currentQuestionIdx || 0);
-                const sanitizedSubs = (activeInterrupted.subjects || []).map(s => extractSafeSubjectName(s));
-                setExamSubjectsList(sanitizedSubs);
-                if (sanitizedSubs.length > 0) {
-                  setStartingSubject(sanitizedSubs[0]);
+              // Ask user if they wish to resume unfinished general session without blocking window.confirm
+              const snapshot = activeInterrupted;
+              const userIdToClear = profile.id;
+              confirmAction(
+                'Unfinished Exam Session Found',
+                'We found an unfinished exam session. Would you like to resume your previous exam or start fresh?',
+                () => {
+                  const sanitizedQuestions = sanitizeQuestionList(snapshot.questions);
+                  setQuestions(sanitizedQuestions);
+                  setAnswers(snapshot.answers || {});
+                  setFlagged(snapshot.flagged || {});
+                  setSessionStartedAt(snapshot.startedAt);
+                  setTimeLeft(snapshot.timeLeft);
+                  setCurrentQuestionIdx(snapshot.currentQuestionIdx || 0);
+                  const sanitizedSubs = (snapshot.subjects || []).map((s: any) => extractSafeSubjectName(s));
+                  setExamSubjectsList(sanitizedSubs);
+                  if (sanitizedSubs.length > 0) {
+                    setStartingSubject(sanitizedSubs[0]);
+                  }
+                  setHasStarted(true);
+                  setLoading(false);
+                  toast.success('Exam session restored successfully!');
+                },
+                {
+                  confirmText: 'Resume Exam',
+                  cancelText: 'Start Fresh',
+                  onCancel: () => {
+                    clearInterruptedExamSession(userIdToClear);
+                  }
                 }
-                setHasStarted(true);
-                setLoading(false);
-                toast.success("Exam session restored successfully!");
-                return;
-              } else {
-                await clearInterruptedExamSession(profile.id);
-              }
+              );
             }
           }
         }
@@ -984,6 +993,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
   if (questions.length === 0) {
     return (
       <div className="flex flex-col h-screen bg-background items-center justify-center p-4 text-center">
+        {ConfirmElement}
         <h2 className="text-2xl font-bold mb-4 font-display">No Questions Available</h2>
         <p className="text-muted-foreground mb-8">There are no active questions in the bank yet. Please ask an admin to add some.</p>
         <Button onClick={() => navigate('/dashboard')}>Return to Dashboard</Button>
@@ -994,6 +1004,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
   if (!hasStarted) {
     return (
       <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-6 w-full overflow-y-auto">
+        {ConfirmElement}
         <div className="bg-white dark:bg-card shadow-2xl rounded-xl border-t-8 border-green-600 max-w-4xl w-full p-4 sm:p-8 my-auto">
           <div className="flex flex-col sm:flex-row justify-between items-center sm:items-start border-b border-slate-200 dark:border-border pb-4 sm:pb-6 mb-4 sm:mb-6 gap-4 text-center sm:text-left">
             <div className="flex flex-col sm:flex-row gap-4 items-center">
@@ -1109,6 +1120,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
 
   return (
     <div className="h-[100dvh] w-full bg-[#f4f7f6] dark:bg-background text-foreground flex flex-col overflow-hidden select-none">
+      {ConfirmElement}
       <FocusLockOverlay
         isOpen={showFocusLockModal}
         warnings={focusLockWarnings}

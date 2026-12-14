@@ -51,7 +51,7 @@ import { DataHealthDashboard } from '@/components/admin/DataHealthDashboard';
 const isUUID = (str: any): boolean => 
   typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim());
 
-export const QuestionBankTab = () => {
+export const QuestionBankTab = ({ onOpenSubjectAudit }: { onOpenSubjectAudit?: () => void } = {}) => {
   const [questions, setQuestions] = useState<any[]>([]);
   const [subjects, setSubjects] = useState<any[]>([]);
   const [topics, setTopics] = useState<any[]>([]);
@@ -1337,6 +1337,23 @@ export const QuestionBankTab = () => {
              <CardDescription className="text-muted-foreground">Manage, review, bulk operations, and search questions across all subjects.</CardDescription>
            </div>
            <div className="flex items-center gap-2 flex-wrap">
+             {onOpenSubjectAudit && (
+               <Tooltip>
+                 <TooltipTrigger asChild>
+                   <Button
+                     variant="outline"
+                     size="sm"
+                     onClick={onOpenSubjectAudit}
+                     className="text-xs font-semibold gap-1.5 h-8 border-rose-500/40 hover:bg-rose-500/10 text-rose-400"
+                   >
+                     <AlertTriangle className="w-3.5 h-3.5 text-rose-400" /> Subject & CRS Audit
+                   </Button>
+                 </TooltipTrigger>
+                 <TooltipContent>
+                   Audit and permanently remove or move wrong-subject (e.g., CRS leakage) questions.
+                 </TooltipContent>
+               </Tooltip>
+             )}
              <Tooltip>
                <TooltipTrigger asChild>
                  <Button 

@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { BookOpen, Shield, Lock, Mail, Eye, EyeOff, Target, Activity } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { supabase, clearStaleSupabaseAuthStorage } from '../lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
+
+const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+
+const isAdminRole = (role?: string | null): boolean => {
+  const normalized = String(role || '').toLowerCase().trim();
+  return normalized === 'admin' || normalized === 'super_admin' || normalized === 'superadmin';
+};
 
 const Login = () => {
   const navigate = useNavigate();
@@ -23,7 +30,6 @@ const Login = () => {
     setError('');
 
     const cleanEmail = email.trim().toLowerCase();
-    const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
     const isMasterAdmin = AUTHORIZED_ADMIN_EMAILS.includes(cleanEmail);
 
     // Strict Maintenance Mode Check from Supabase DB settings
@@ -36,14 +42,13 @@ const Login = () => {
 
       const isMaint = adminData?.setting_value?.enabled;
       if (isMaint && !isMasterAdmin) {
-        // Also check if profile is admin
         const { data: profileCheck } = await supabase
           .from('profiles')
           .select('role')
           .eq('email', cleanEmail)
           .maybeSingle();
-        
-        if (profileCheck?.role !== 'admin') {
+
+        if (!isAdminRole(profileCheck?.role)) {
           setError('Platform is currently under scheduled maintenance. Non-master administrative accounts are restricted from logging in.');
           setLoading(false);
           return;
@@ -52,47 +57,86 @@ const Login = () => {
     } catch (mErr) {
       console.warn('Maintenance pre-check notice:', mErr);
     }
-    
-    const { data: authData, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
 
-    if (error) {
-      if (error.message.includes('Failed to fetch')) {
-        setError("Connection error: If hosted on Netlify, please set 'VITE_SUPABASE_URL' and 'VITE_SUPABASE_ANON_KEY' in your Netlify Site Settings -> Environment variables.");
+    const attemptSignIn = async () => {
+      return supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+    };
+
+    let { data: authData, error: signInError } = await attemptSignIn();
+
+    // Recover automatically if stale/corrupted local storage or transient GoTrue token error triggered "Auth session or user missing"
+    const errMsgLower = (signInError?.message || '').toLowerCase();
+    const needsCleanRetry =
+      errMsgLower.includes('auth session or user missing') ||
+      errMsgLower.includes('session missing') ||
+      errMsgLower.includes('refresh token') ||
+      (!signInError && (!authData?.session || !authData?.user));
+
+    if (needsCleanRetry) {
+      clearStaleSupabaseAuthStorage();
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch (_) {}
+      const retryResult = await attemptSignIn();
+      authData = retryResult.data;
+      signInError = retryResult.error;
+    }
+
+    if (signInError) {
+      const msg = signInError.message || 'Sign-in failed.';
+      const lower = msg.toLowerCase();
+      if (lower.includes('auth session or user missing') || lower.includes('failed to fetch') || lower.includes('network')) {
+        setError('Unable to reach the authentication server cleanly. Please check your internet connection and try again.');
+      } else if (lower.includes('invalid login credentials')) {
+        setError('Incorrect email or password. Double-check your details or use Forgot Password.');
       } else {
-        setError(error.message);
+        setError(msg);
+      }
+      setLoading(false);
+      return;
+    }
+
+    if (!authData?.user || !authData?.session) {
+      setError('Sign-in did not establish a valid session. Please try again in a moment.');
+      setLoading(false);
+      return;
+    }
+
+    // Fetch user profile role to route directly to designated dashboard
+    let targetRoute = '/dashboard';
+    let userIsAdmin = isMasterAdmin;
+
+    if (!userIsAdmin) {
+      try {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('role, onboarding_completed')
+          .eq('id', authData.user.id)
+          .maybeSingle();
+
+        if (isAdminRole(prof?.role)) {
+          userIsAdmin = true;
+          targetRoute = '/scholarresortadmin@benedict';
+        } else if (prof && prof.onboarding_completed === false) {
+          targetRoute = '/onboarding';
+        }
+      } catch {
+        // Fallback to student dashboard
       }
     } else {
-      // Fetch user profile role to route directly to designated dashboard
-      let targetRoute = '/dashboard';
-      const isAdminEmail = AUTHORIZED_ADMIN_EMAILS.includes(cleanEmail);
-
-      if (isAdminEmail) {
-        targetRoute = '/scholarresortadmin@benedict';
-      } else {
-        try {
-          const { data: prof } = await supabase
-            .from('profiles')
-            .select('role, onboarding_completed')
-            .eq('id', authData.user.id)
-            .maybeSingle();
-          
-          if (prof?.role === 'admin') {
-            targetRoute = '/scholarresortadmin@benedict';
-          } else if (prof?.role === 'student' && prof?.onboarding_completed === false) {
-            targetRoute = '/onboarding';
-          }
-        } catch {
-          // fallback to default
-        }
-      }
-
-      // Support ?from= redirect if specified
-      const fromPath = searchParams.get('from');
-      navigate(fromPath || targetRoute);
+      targetRoute = '/scholarresortadmin@benedict';
     }
+
+    const fromPath = searchParams.get('from');
+    const safeFromPath =
+      fromPath && fromPath.startsWith('/') && !fromPath.startsWith('/login') && !fromPath.startsWith('/signup')
+        ? fromPath
+        : null;
+
+    navigate(safeFromPath || targetRoute);
     setLoading(false);
   };
 

@@ -464,11 +464,12 @@ export const SettingsTab = () => {
                     onChange={e => setGroqModel(e.target.value)}
                     className="w-full h-10 px-3 rounded-md bg-background border border-input text-sm text-foreground focus:ring-2 focus:ring-primary outline-none"
                   >
-                    <option value="openai/gpt-oss-120b">GPT-OSS 120B (State of the Art & Recommended)</option>
-                    <option value="openai/gpt-oss-20b">GPT-OSS 20B (High Speed & Low Latency)</option>
-                    <option value="qwen/qwen3.8-27b">Qwen 3.8 27B (Math & Reasoning)</option>
-                    <option value="groq/compound">Groq Compound (Compound Reasoning)</option>
-                    <option value="groq/compound-mini">Groq Compound Mini (Ultra-Fast)</option>
+                    <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Recommended)</option>
+                    <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Ultra-Fast)</option>
+                    <option value="openai/gpt-oss-120b">GPT-OSS 120B (High Reasoning)</option>
+                    <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast Reasoning)</option>
+                    <option value="qwen/qwen3-32b">Qwen 3 32B (Math & Reasoning)</option>
+                    <option value="groq/compound-mini">Groq Compound Mini</option>
                   </select>
                 </div>
 

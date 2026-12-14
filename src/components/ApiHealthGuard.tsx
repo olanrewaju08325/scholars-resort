@@ -64,7 +64,7 @@ export const ApiHealthGuard: React.FC<ApiHealthGuardProps> = ({ children, requir
         </div>
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-          <Button onClick={() => navigate('/scholarresortadmin')} className="w-full sm:w-auto font-medium">
+          <Button onClick={() => navigate('/scholarresortadmin@benedict')} className="w-full sm:w-auto font-medium">
             <KeyRound className="w-4 h-4 mr-2" /> Open Admin Key Settings
           </Button>
           <Button variant="outline" onClick={performCheck} disabled={checking} className="w-full sm:w-auto">
