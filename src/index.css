@@ -53,7 +53,7 @@
     --secondary-foreground: 210 40% 98%;
 
     --muted: 226 30% 15%;
-    --muted-foreground: 215 20.2% 65.1%;
+    --muted-foreground: 215 25% 74%;
 
     --accent: 226 30% 15%;
     --accent-foreground: 210 40% 98%;
@@ -70,6 +70,9 @@
 @layer base {
   * {
     @apply border-border;
+  }
+  button, a, input, select, textarea {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background;
   }
   body {
     @apply bg-background text-foreground font-sans;

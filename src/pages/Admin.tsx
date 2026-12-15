@@ -4,7 +4,7 @@ import { useAuth } from '@/context/AuthContext';
 import { 
   LayoutDashboard, Users, BookOpen, FileQuestion, CreditCard, 
   Settings, Activity, ShieldAlert, LogOut, ChevronLeft, ChevronRight, 
-  Search, Bell, Plus, MessageSquare, Menu, Sparkles, Trophy,
+  Search, Bell, Plus, MessageSquare, Menu, Sparkles, Trophy, Star,
   BarChart, List, Shield, DatabaseBackup, Megaphone, Mail, DollarSign, Gift, Calendar, Network, Globe, Brain, Swords, Key, Trash2, ShieldCheck, AlertTriangle, Video, FileText, RefreshCw
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -24,6 +24,7 @@ import { AnalyticsTab } from './admin-tabs/AnalyticsTab';
 import { LogsTab } from './admin-tabs/LogsTab';
 import { BackupsTab } from './admin-tabs/BackupsTab';
 import { AnnouncementsTab } from './admin-tabs/AnnouncementsTab';
+import { TestimonialsTab } from './admin-tabs/TestimonialsTab';
 import { BulkEmailTab } from './admin-tabs/BulkEmailTab';
 import { RevenueReportingTab } from './admin-tabs/RevenueReportingTab';
 import { StudentInsightsTab } from './admin-tabs/StudentInsightsTab';
@@ -195,6 +196,7 @@ export default function Admin() {
       group: 'Communication',
       items: [
         { id: 'announcements', label: 'Announcements', icon: Megaphone },
+        { id: 'testimonials', label: 'Student Testimonies', icon: Star },
         { id: 'bulk-email', label: 'Bulk Email', icon: Mail },
         { id: 'calendar', label: 'Content Calendar', icon: Calendar },
       ]
@@ -274,6 +276,7 @@ export default function Admin() {
 
       // Communication
       case 'announcements': return <AnnouncementsTab />;
+      case 'testimonials': return <TestimonialsTab />;
       case 'bulk-email': return <BulkEmailTab />;
       case 'calendar': return <ContentCalendarTab />;
 

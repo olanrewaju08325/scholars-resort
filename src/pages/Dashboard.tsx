@@ -23,6 +23,7 @@ import { MistakeBankQuickCard } from '@/components/dashboard/MistakeBankQuickCar
 import { PeerStudyRoomWidget } from '@/components/dashboard/PeerStudyRoomWidget';
 import { OfflineModeWidget } from '@/components/dashboard/OfflineModeWidget';
 import { ReferralWalletCard } from '@/components/dashboard/ReferralWalletCard';
+import { NativeAppLaunchNotice } from '@/components/dashboard/NativeAppLaunchNotice';
 
 export default function Dashboard() {
   usePerfMonitoring('Dashboard');
@@ -36,6 +37,9 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-background text-foreground pb-20 overflow-x-hidden w-full">
+      {/* Native PWA App Launch Notice */}
+      <NativeAppLaunchNotice />
+
       {/* Top Header Bar */}
       <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-md border-b border-border px-4 py-2.5 flex items-center justify-between w-full max-w-full">
         <div className="flex items-center gap-3 min-w-0">

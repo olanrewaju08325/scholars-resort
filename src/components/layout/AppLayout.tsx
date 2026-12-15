@@ -4,7 +4,7 @@ import {
   Timer, GraduationCap, HardDrive, LogOut, Users, ShieldAlert, CloudUpload, 
   RefreshCw, MapPin, GitMerge, Video, Menu, X, Compass, Zap, HelpCircle, 
   Layers, Swords, Sparkles, User, ChevronRight, CheckCircle2, Gift, DollarSign,
-  ShieldCheck, Flame, Coins, Shield
+  ShieldCheck, Flame, Coins, Shield, Star
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { CommandPalette } from '@/components/CommandPalette';
@@ -170,6 +170,7 @@ export const AppLayout = () => {
       groupTitle: 'MY ACCOUNT',
       items: [
         { label: 'My Profile', icon: User, path: '/profile' },
+        { label: 'Testimonials & Reviews', icon: Star, path: '/testimonials' },
         { label: 'Help & Support', icon: HelpCircle, path: '/support' },
       ]
     }

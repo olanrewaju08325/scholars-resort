@@ -22,6 +22,7 @@ const Admin = lazyWithRetry(() => import('./pages/Admin'), 'Admin');
 const Pricing = lazyWithRetry(() => import('./pages/Pricing'), 'Pricing');
 const Help = lazyWithRetry(() => import('./pages/Help'), 'Help');
 const Features = lazyWithRetry(() => import('./pages/Features'), 'Features');
+const Testimonials = lazyWithRetry(() => import('./pages/Testimonials'), 'Testimonials');
 const Profile = lazyWithRetry(() => import('./pages/Profile'), 'Profile');
 const Terms = lazyWithRetry(() => import('./pages/Terms'), 'Terms');
 const Privacy = lazyWithRetry(() => import('./pages/Privacy'), 'Privacy');
@@ -96,6 +97,7 @@ function AppContent() {
           <Route path="/onboarding" element={<Onboarding />} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/features" element={<Features />} />
+          <Route path="/testimonials" element={<Testimonials />} />
           <Route path="/scholarresortadmin@benedict" element={<Admin />} />
           <Route path="/health-check" element={<HealthCheck />} />
           

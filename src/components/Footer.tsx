@@ -26,6 +26,7 @@ export const Footer = () => {
             <ul className="space-y-3 text-sm">
               <li><Link to="/features" className="text-foreground/80 hover:text-primary font-medium transition-colors">Features & Tools</Link></li>
               <li><Link to="/pricing" className="text-foreground/80 hover:text-primary font-medium transition-colors">Pricing & Plans</Link></li>
+              <li><Link to="/testimonials" className="text-foreground/80 hover:text-primary font-medium transition-colors">Student Testimonies</Link></li>
               <li><Link to="/login" className="text-foreground/80 hover:text-primary font-medium transition-colors">Student Login</Link></li>
               <li><Link to="/signup" className="text-foreground/80 hover:text-primary font-medium transition-colors">Create Free Account</Link></li>
             </ul>

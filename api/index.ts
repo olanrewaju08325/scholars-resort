@@ -12702,6 +12702,384 @@ app.get('/api/cron/keepalive', async (req, res) => {
   });
 });
 
+// ─── TESTIMONIALS & CONSTRUCTIVE FEEDBACK API ───
+const FLAGGED_TESTIMONIAL_PATTERNS = [
+  /https?:\/\//i,
+  /\bwww\./i,
+  /\b(scam|fraud|fake|useless|trash|rubbish|garbage|pathetic|terrible|horrible|worst|stupid|idiot|fool|hate|shut down|waste of money|do not pay|don't pay|rip.?off)\b/i
+];
+
+function screenTestimonialSubmission(headline: string, experience: string, rating: number): { clean: boolean; reason?: string } {
+  const combined = `${headline} ${experience}`;
+  if (rating < 4) {
+    return { clean: false, reason: 'lower_rating_queued_for_review' };
+  }
+  for (const pattern of FLAGGED_TESTIMONIAL_PATTERNS) {
+    if (pattern.test(combined)) {
+      return { clean: false, reason: 'content_flagged_for_admin_review' };
+    }
+  }
+  return { clean: true };
+}
+
+// Public: Fetch approved student testimonials + rating summary (excludes private improvement suggestions)
+app.get('/api/testimonials', async (req, res) => {
+  try {
+    const rawLimit = Number(req.query.limit || 24);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 60) : 24;
+
+    let rows: any[] = [];
+    let totalApproved = 0;
+    let averageRating = 5.0;
+
+    if (pgPool) {
+      const [listRes, statsRes] = await Promise.all([
+        pgPool.query(
+          `SELECT id, author_name, author_role, target_course, rating, headline, experience, featured, created_at
+           FROM public.testimonials
+           WHERE status = 'approved'
+           ORDER BY featured DESC, created_at DESC
+           LIMIT $1`,
+          [limit]
+        ),
+        pgPool.query(
+          `SELECT COUNT(*)::int AS total_approved, COALESCE(ROUND(AVG(rating)::numeric, 1), 5.0)::float AS avg_rating
+           FROM public.testimonials
+           WHERE status = 'approved'`
+        )
+      ]);
+      rows = listRes.rows || [];
+      totalApproved = Number(statsRes.rows?.[0]?.total_approved || 0);
+      averageRating = totalApproved > 0 ? Number(statsRes.rows?.[0]?.avg_rating || 5.0) : 5.0;
+    } else {
+      const { data, error } = await supabase
+        .from('testimonials')
+        .select('id, author_name, author_role, target_course, rating, headline, experience, featured, created_at')
+        .eq('status', 'approved')
+        .order('featured', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (error) throw error;
+      rows = data || [];
+      totalApproved = rows.length;
+      if (rows.length > 0) {
+        const sum = rows.reduce((acc, r) => acc + Number(r.rating || 5), 0);
+        averageRating = Number((sum / rows.length).toFixed(1));
+      }
+    }
+
+    return res.json({
+      success: true,
+      testimonials: rows,
+      stats: { totalApproved, averageRating }
+    });
+  } catch (err: any) {
+    console.error('[GET /api/testimonials Error]', err?.message);
+    return res.status(500).json({ success: false, error: 'Failed to load testimonials.' });
+  }
+});
+
+// Registered user: Fetch own submitted review + private suggestion
+app.get('/api/testimonials/mine', verifyUserToken, async (req: any, res) => {
+  try {
+    const userId = req.user.id;
+    let items: any[] = [];
+
+    if (pgPool) {
+      const r = await pgPool.query(
+        `SELECT id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, admin_note, created_at, updated_at
+         FROM public.testimonials
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 5`,
+        [userId]
+      );
+      items = r.rows || [];
+    } else {
+      const { data, error } = await supabase
+        .from('testimonials')
+        .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, admin_note, created_at, updated_at')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      items = data || [];
+    }
+
+    return res.json({ success: true, testimonials: items });
+  } catch (err: any) {
+    console.error('[GET /api/testimonials/mine Error]', err?.message);
+    return res.status(500).json({ success: false, error: 'Failed to load your review.' });
+  }
+});
+
+// Registered user: Submit or update review & private improvement suggestions
+app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
+  try {
+    const userId = req.user.id;
+    const body = req.body || {};
+
+    const rating = Math.trunc(Number(body.rating));
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ success: false, error: 'Please select a star rating between 1 and 5.' });
+    }
+
+    const headline = String(body.headline || '').replace(/\s+/g, ' ').trim();
+    const experience = String(body.experience || '').replace(/\s+/g, ' ').trim();
+    const suggestions = String(body.suggestions || '').replace(/\s+/g, ' ').trim();
+    const authorRole = String(body.author_role || 'UTME Candidate').replace(/\s+/g, ' ').trim().slice(0, 60) || 'UTME Candidate';
+    const targetCourse = String(body.target_course || '').replace(/\s+/g, ' ').trim().slice(0, 80) || null;
+
+    if (headline.length < 4 || headline.length > 120) {
+      return res.status(400).json({ success: false, error: 'Review title must be between 4 and 120 characters.' });
+    }
+    if (experience.length < 15 || experience.length > 800) {
+      return res.status(400).json({ success: false, error: 'Please write between 15 and 800 characters about your study experience.' });
+    }
+    if (suggestions.length > 800) {
+      return res.status(400).json({ success: false, error: 'Suggestions must be 800 characters or fewer.' });
+    }
+
+    // Derive verified name from profile
+    let profileName = '';
+    if (pgPool) {
+      const pRes = await pgPool.query('SELECT full_name, email FROM public.profiles WHERE id = $1 LIMIT 1', [userId]);
+      profileName = pRes.rows?.[0]?.full_name || '';
+    } else {
+      const { data: pData } = await supabase.from('profiles').select('full_name').eq('id', userId).maybeSingle();
+      profileName = pData?.full_name || '';
+    }
+    const requestedName = String(body.author_name || '').replace(/\s+/g, ' ').trim();
+    const authorName = (requestedName || profileName || 'Verified Scholar').slice(0, 80);
+
+    // Check admin moderation policy setting
+    const configSetting = await getStoredSetting('testimonials_config', { requireApproval: false });
+    const requireApproval = Boolean(configSetting?.requireApproval);
+
+    const screen = screenTestimonialSubmission(headline, experience, rating);
+    const nextStatus = (!requireApproval && screen.clean) ? 'approved' : 'pending';
+
+    // Check if user already submitted a testimonial (update it cleanly to avoid spam duplicates)
+    let savedRow: any = null;
+    if (pgPool) {
+      const existingRes = await pgPool.query(
+        'SELECT id FROM public.testimonials WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
+        [userId]
+      );
+      if (existingRes.rows?.length > 0) {
+        const updateRes = await pgPool.query(
+          `UPDATE public.testimonials
+           SET author_name = $1, author_role = $2, target_course = $3, rating = $4,
+               headline = $5, experience = $6, suggestions = $7, status = $8, updated_at = NOW()
+           WHERE id = $9 AND user_id = $10
+           RETURNING id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at`,
+          [authorName, authorRole, targetCourse, rating, headline, experience, suggestions || null, nextStatus, existingRes.rows[0].id, userId]
+        );
+        savedRow = updateRes.rows[0];
+      } else {
+        const insertRes = await pgPool.query(
+          `INSERT INTO public.testimonials (user_id, author_name, author_role, target_course, rating, headline, experience, suggestions, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at`,
+          [userId, authorName, authorRole, targetCourse, rating, headline, experience, suggestions || null, nextStatus]
+        );
+        savedRow = insertRes.rows[0];
+      }
+    } else {
+      const { data: existingList } = await supabase
+        .from('testimonials')
+        .select('id')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (existingList && existingList.length > 0) {
+        const { data: updated, error: updErr } = await supabase
+          .from('testimonials')
+          .update({
+            author_name: authorName,
+            author_role: authorRole,
+            target_course: targetCourse,
+            rating,
+            headline,
+            experience,
+            suggestions: suggestions || null,
+            status: nextStatus,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', existingList[0].id)
+          .eq('user_id', userId)
+          .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at')
+          .single();
+        if (updErr) throw updErr;
+        savedRow = updated;
+      } else {
+        const { data: inserted, error: insErr } = await supabase
+          .from('testimonials')
+          .insert({
+            user_id: userId,
+            author_name: authorName,
+            author_role: authorRole,
+            target_course: targetCourse,
+            rating,
+            headline,
+            experience,
+            suggestions: suggestions || null,
+            status: nextStatus
+          })
+          .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at')
+          .single();
+        if (insErr) throw insErr;
+        savedRow = inserted;
+      }
+    }
+
+    const message = nextStatus === 'approved'
+      ? 'Thank you! Your testimonial is live, and any improvement notes have been sent privately to our team.'
+      : 'Thank you! Your review and improvement suggestions have been received and sent to our team for review.';
+
+    return res.status(201).json({
+      success: true,
+      testimonial: savedRow,
+      message
+    });
+  } catch (err: any) {
+    console.error('[POST /api/testimonials Error]', err?.message);
+    return res.status(500).json({ success: false, error: 'Could not save your review right now.' });
+  }
+});
+
+// Registered user: Delete own review
+app.delete('/api/testimonials/mine/:id', verifyUserToken, async (req: any, res) => {
+  try {
+    const userId = req.user.id;
+    const { id } = req.params;
+    if (!id) return res.status(400).json({ success: false, error: 'Review ID is required.' });
+
+    if (pgPool) {
+      await pgPool.query('DELETE FROM public.testimonials WHERE id = $1 AND user_id = $2', [id, userId]);
+    } else {
+      const { error } = await supabase.from('testimonials').delete().eq('id', id).eq('user_id', userId);
+      if (error) throw error;
+    }
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Failed to delete review.' });
+  }
+});
+
+// Admin: Fetch all testimonials including private suggestions & pending queue
+app.get('/api/testimonials/admin/all', verifyAdminToken, async (req, res) => {
+  try {
+    const configSetting = await getStoredSetting('testimonials_config', { requireApproval: false });
+    let items: any[] = [];
+
+    if (pgPool) {
+      const r = await pgPool.query(
+        `SELECT t.*, p.email AS user_email
+         FROM public.testimonials t
+         LEFT JOIN public.profiles p ON p.id = t.user_id
+         ORDER BY
+           CASE t.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+           t.featured DESC,
+           t.created_at DESC`
+      );
+      items = r.rows || [];
+    } else {
+      const { data, error } = await supabase
+        .from('testimonials')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      items = data || [];
+    }
+
+    return res.json({
+      success: true,
+      testimonials: items,
+      config: { requireApproval: Boolean(configSetting?.requireApproval) }
+    });
+  } catch (err: any) {
+    console.error('[GET /api/testimonials/admin/all Error]', err?.message);
+    return res.status(500).json({ success: false, error: 'Failed to load testimonials queue.' });
+  }
+});
+
+// Admin: Moderate testimonial (approve, hide, feature, update admin note)
+app.patch('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, featured, admin_note } = req.body || {};
+
+    if (!id) return res.status(400).json({ success: false, error: 'Testimonial ID is required.' });
+    if (status !== undefined && !['pending', 'approved', 'hidden'].includes(status)) {
+      return res.status(400).json({ success: false, error: 'Invalid status value.' });
+    }
+
+    let updated: any = null;
+    if (pgPool) {
+      const sets: string[] = ['updated_at = NOW()'];
+      const vals: any[] = [];
+      let idx = 1;
+      if (status !== undefined) { sets.push(`status = $${idx++}`); vals.push(status); }
+      if (featured !== undefined) { sets.push(`featured = $${idx++}`); vals.push(Boolean(featured)); }
+      if (admin_note !== undefined) { sets.push(`admin_note = $${idx++}`); vals.push(admin_note ? String(admin_note).slice(0, 500) : null); }
+      vals.push(id);
+      const q = `UPDATE public.testimonials SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`;
+      const r = await pgPool.query(q, vals);
+      if (r.rows.length === 0) return res.status(404).json({ success: false, error: 'Testimonial not found.' });
+      updated = r.rows[0];
+    } else {
+      const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (status !== undefined) patch.status = status;
+      if (featured !== undefined) patch.featured = Boolean(featured);
+      if (admin_note !== undefined) patch.admin_note = admin_note ? String(admin_note).slice(0, 500) : null;
+      const { data, error } = await supabase.from('testimonials').update(patch).eq('id', id).select('*').single();
+      if (error) throw error;
+      updated = data;
+    }
+
+    return res.json({ success: true, testimonial: updated });
+  } catch (err: any) {
+    console.error('[PATCH /api/testimonials/admin/:id Error]', err?.message);
+    return res.status(500).json({ success: false, error: 'Failed to update testimonial.' });
+  }
+});
+
+// Admin: Delete testimonial
+app.delete('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id) return res.status(400).json({ success: false, error: 'Testimonial ID is required.' });
+
+    if (pgPool) {
+      await pgPool.query('DELETE FROM public.testimonials WHERE id = $1', [id]);
+    } else {
+      const { error } = await supabase.from('testimonials').delete().eq('id', id);
+      if (error) throw error;
+    }
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Failed to delete testimonial.' });
+  }
+});
+
+// Admin: Update moderation policy (auto-publish clean 4-5 star reviews vs hold all for manual approval)
+app.post('/api/testimonials/admin/settings', verifyAdminToken, async (req, res) => {
+  try {
+    const requireApproval = Boolean(req.body?.requireApproval);
+    const saved = await saveStoredSetting('testimonials_config', { requireApproval });
+    if (!saved) {
+      return res.status(500).json({ success: false, error: 'Failed to persist moderation setting.' });
+    }
+    return res.json({ success: true, config: { requireApproval } });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Failed to save moderation setting.' });
+  }
+});
+
 // Profile delete & clear-data routes are authoritatively handled above under verifyUserToken protection.
 
 // API 404 handler - ensures unmatched API requests return structured JSON instead of falling through to static/HTML handler

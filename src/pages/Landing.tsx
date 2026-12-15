@@ -9,6 +9,7 @@ import {
 import { Button } from '../components/ui/button';
 import { supabase } from '@/lib/supabase';
 import { motion, AnimatePresence, useScroll, useTransform } from 'framer-motion';
+import { TestimonialsShowcaseSection } from '@/components/TestimonialsShowcaseSection';
 
 const HERO_IMAGES = [
   {
@@ -193,7 +194,10 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* 3. Features Grid */}
+      {/* 3. Verified Student Testimonies */}
+      <TestimonialsShowcaseSection />
+
+      {/* 4. Features Grid */}
       <section className="py-24 relative z-10 bg-muted/30 border-y border-border">
         <div className="container mx-auto px-6">
           <div className="max-w-3xl mb-16">

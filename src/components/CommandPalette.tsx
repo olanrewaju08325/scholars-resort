@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Command } from 'cmdk';
 import { useNavigate } from 'react-router-dom';
-import { Search, BookOpen, PlayCircle, Trophy, Home, Calculator, Target, BookMarked, ArrowRight, Timer, CalendarDays } from 'lucide-react';
+import { Search, BookOpen, PlayCircle, Trophy, Home, Calculator, Target, BookMarked, ArrowRight, Timer, CalendarDays, Star } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
 export const CommandPalette = () => {
@@ -113,6 +113,13 @@ export const CommandPalette = () => {
             >
               <CalendarDays className="h-4 w-4" />
               <span>Study Plan</span>
+            </Command.Item>
+            <Command.Item 
+              onSelect={() => runCommand(() => navigate('/testimonials'))}
+              className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm text-foreground cursor-pointer hover:bg-muted aria-selected:bg-muted"
+            >
+              <Star className="h-4 w-4" />
+              <span>Testimonies & Reviews</span>
             </Command.Item>
           </Command.Group>
 
