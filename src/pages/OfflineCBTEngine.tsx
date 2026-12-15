@@ -53,9 +53,36 @@ export const OfflineCBTEngine: React.FC = () => {
   const [subjectBreakdownStats, setSubjectBreakdownStats] = useState<Record<string, { score: number; total: number }>>({});
   const [reviewMode, setReviewMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const examContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const initQuestionsForPack = useCallback((pack: OfflinePack, count: number, excludeMissingVisuals: boolean) => {
+    let pool = (pack.questions || []).filter((q: any) => q.is_active !== false);
+    if (queryYear && queryYear !== 'all' && queryMode === 'past_questions') {
+      const yearFiltered = pool.filter((q: any) => String(q.year) === String(queryYear));
+      if (yearFiltered.length > 0) pool = yearFiltered;
+    }
+    if (excludeMissingVisuals) {
+      const valid = pool.filter((q: any) => {
+        const flags = q.quality_flags || [];
+        return !flags.includes('needs_diagram') && !flags.includes('missing_figure');
+      });
+      if (valid.length >= 10) pool = valid;
+    }
+    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
+    setSelectedPack(pack);
+    setQuestions(shuffled);
+    setSubjectTabs([]);
+    setCurrentIndex(0);
+    setAnswers({});
+    setFlagged({});
+    setIsExamCompleted(false);
+    setReviewMode(false);
+    setCompletedSessionData(null);
+    setTimeLeft(queryTimerMinutes * 60);
+  }, [queryMode, queryYear, queryTimerMinutes]);
 
   // 1. Load downloaded packs from IndexedDB
   useEffect(() => {
@@ -82,7 +109,7 @@ export const OfflineCBTEngine: React.FC = () => {
           registeredNames.forEach((sName) => {
             const matched = findOfflinePackForSubject(sName, storedPacks);
             if (matched && matched.questions && matched.questions.length > 0) {
-              let pool = matched.questions;
+              let pool = matched.questions.filter((q: any) => q.is_active !== false);
               if (filterMissingVisuals) {
                 const valid = pool.filter((q: any) => {
                   const flags = q.quality_flags || [];
@@ -112,7 +139,7 @@ export const OfflineCBTEngine: React.FC = () => {
           // Fallback if not all 4 were downloaded: use available packs
           if (combinedQuestions.length === 0 && packList.length > 0) {
             packList.slice(0, 4).forEach((matched) => {
-              const tagged = (matched.questions || []).slice(0, 40).map((q: any) => ({
+              const tagged = (matched.questions || []).filter((q: any) => q.is_active !== false).slice(0, 40).map((q: any) => ({
                 ...q,
                 subject_name: matched.subjectName
               }));
@@ -131,12 +158,11 @@ export const OfflineCBTEngine: React.FC = () => {
           setTimeLeft(120 * 60); // 2 hours standard
         } else if (queryMode === 'past_questions') {
           // --- PAST QUESTIONS DRILL (FILTERED BY YEAR) ---
-          let matched = querySubject ? findOfflinePackForSubject(querySubject, storedPacks) : null;
-          if (!matched && packList.length > 0) matched = packList[0];
+          const matched = querySubject ? findOfflinePackForSubject(querySubject, storedPacks) : (packList[0] || null);
 
           if (matched) {
             setSelectedPack(matched);
-            let pool = matched.questions || [];
+            let pool = (matched.questions || []).filter((q: any) => q.is_active !== false);
             
             if (queryYear && queryYear !== 'all') {
               const yearFiltered = pool.filter((q: any) => String(q.year) === String(queryYear));
@@ -161,12 +187,11 @@ export const OfflineCBTEngine: React.FC = () => {
           }
         } else {
           // --- STANDARD SUBJECT DRILL ---
-          let matched = querySubject ? findOfflinePackForSubject(querySubject, storedPacks) : null;
-          if (!matched && packList.length > 0) matched = packList[0];
+          const matched = querySubject ? findOfflinePackForSubject(querySubject, storedPacks) : (packList[0] || null);
 
           if (matched) {
             setSelectedPack(matched);
-            let pool = matched.questions || [];
+            let pool = (matched.questions || []).filter((q: any) => q.is_active !== false);
 
             if (filterMissingVisuals) {
               const valid = pool.filter((q: any) => {
@@ -571,17 +596,7 @@ export const OfflineCBTEngine: React.FC = () => {
             {/* Submit / Finish Button */}
             {!isExamCompleted ? (
               <Button
-                onClick={() => {
-                  if (unansweredCount > 0) {
-                    if (window.confirm(`You still have ${unansweredCount} unanswered question(s). Are you sure you want to finish and submit your exam?`)) {
-                      handleSubmitExam(false);
-                    }
-                  } else {
-                    if (window.confirm('Ready to submit your offline CBT exam?')) {
-                      handleSubmitExam(false);
-                    }
-                  }
-                }}
+                onClick={() => setShowSubmitConfirm(true)}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs h-9 px-4 gap-1.5 shadow-md"
               >
                 <Check className="w-4 h-4" />
@@ -985,6 +1000,37 @@ export const OfflineCBTEngine: React.FC = () => {
                 className="w-full text-slate-400 hover:text-white text-xs"
               >
                 Return to Offline Pack Manager
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSubmitConfirm && !isExamCompleted && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="max-w-sm w-full bg-slate-900 border border-slate-700 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
+            <h3 className="text-lg font-bold text-white">Submit Offline Exam?</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {unansweredCount > 0
+                ? `You still have ${unansweredCount} unanswered question(s). Are you sure you want to finish and submit your exam?`
+                : 'Ready to submit your offline CBT exam and view your score?'}
+            </p>
+            <div className="flex gap-2 justify-center pt-1">
+              <Button
+                variant="outline"
+                onClick={() => setShowSubmitConfirm(false)}
+                className="border-slate-700 text-slate-300 hover:bg-slate-800 text-xs"
+              >
+                Continue Exam
+              </Button>
+              <Button
+                onClick={() => {
+                  setShowSubmitConfirm(false);
+                  handleSubmitExam(false);
+                }}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+              >
+                Confirm Submit
               </Button>
             </div>
           </div>

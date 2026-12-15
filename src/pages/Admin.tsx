@@ -90,6 +90,8 @@ export default function Admin() {
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
 
   // Initialize offline sync queue listener
   useEffect(() => {
@@ -211,6 +213,12 @@ export default function Admin() {
   ];
 
   const allNavItems = navGroups.flatMap(g => g.items);
+  const filteredNavItems = globalSearch.trim()
+    ? allNavItems.filter(item =>
+        item.label.toLowerCase().includes(globalSearch.trim().toLowerCase()) ||
+        item.id.toLowerCase().includes(globalSearch.trim().toLowerCase())
+      )
+    : [];
 
   const renderModule = () => {
     switch(activeModule) {
@@ -398,9 +406,50 @@ export default function Admin() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
               <Input 
                 id="global-search"
-                placeholder="Search anything... (Ctrl+K)" 
+                value={globalSearch}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filteredNavItems.length > 0) {
+                    setActiveModule(filteredNavItems[0].id);
+                    setGlobalSearch('');
+                    setSearchFocused(false);
+                  } else if (e.key === 'Escape') {
+                    setGlobalSearch('');
+                    setSearchFocused(false);
+                  }
+                }}
+                placeholder="Jump to admin tool... (Ctrl+K)" 
                 className="pl-9 bg-muted/50 border-none focus-visible:ring-1" 
               />
+              {searchFocused && globalSearch.trim().length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-xl border border-border bg-card shadow-lg overflow-hidden">
+                  {filteredNavItems.length > 0 ? (
+                    <div className="max-h-64 overflow-y-auto py-1">
+                      {filteredNavItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onMouseDown={() => {
+                            setActiveModule(item.id);
+                            setGlobalSearch('');
+                            setSearchFocused(false);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-card-foreground hover:bg-muted transition-colors"
+                        >
+                          <item.icon className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="px-3 py-2.5 text-xs text-muted-foreground">
+                      No matching admin module found.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           

@@ -63,9 +63,9 @@ export function GlobalSearch() {
             if (tournaments) tournaments.forEach((t: any) => tempResults.push({ type: 'tournament', id: t.id, title: t.title, subtitle: `Tournament (${t.status})` }));
           } catch {}
 
-          // Search Questions
+          // Search Questions (active only)
           try {
-            const { data: questions } = await supabase.from('questions').select('id, question_text, subjects(name)').ilike('question_text', searchQuery).limit(3);
+            const { data: questions } = await supabase.from('questions').select('id, question_text, subjects(name)').eq('is_active', true).ilike('question_text', searchQuery).limit(3);
             if (questions) questions.forEach((q: any) => tempResults.push({ type: 'question', id: q.id, title: q.question_text.substring(0, 50) + '...', subtitle: `Question in ${q.subjects?.name || 'Past Questions'}` }));
           } catch {}
 

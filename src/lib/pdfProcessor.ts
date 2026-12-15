@@ -165,7 +165,7 @@ export async function processPdfChunksStreaming(
       const chunkPercent = Math.round((chunkNum / totalChunks) * 90);
 
       onProgress?.(
-        `Parsing PDF: Processing Page ${pageNum} of ${totalPages} (Chunk ${chunkNum}/${totalChunks})...`,
+        `Parsing PDF: Processing Pages ${startPage}-${endPage} of ${totalPages} (Chunk ${chunkNum}/${totalChunks})...`,
         chunkNum,
         totalChunks,
         chunkPercent

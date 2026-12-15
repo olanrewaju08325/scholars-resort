@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { callGroqAPI, stripThinkTags } from '@/services/aiService';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import { authFetch } from '@/lib/apiAuth';
 import { toast } from 'sonner';
 
 export interface MotivationQuote {
@@ -216,7 +217,7 @@ export function useDailyMotivation() {
 
       // 2. Persist to server API
       try {
-        await fetch('/api/quotes/save', {
+        await authFetch('/api/quotes/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newQuote)

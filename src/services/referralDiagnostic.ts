@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import { getApiUrl } from '@/lib/utils';
+import { authFetch } from '@/lib/apiAuth';
 
 export interface DiagnosticStep {
   step: string;
@@ -166,7 +167,7 @@ export async function runReferralFlowDiagnostic(params?: {
   // -------------------------------------------------------------
   try {
     // A. Query backend referral record attribution
-    const fetchUserRefs = await fetch(getApiUrl(`/api/referrals/user/${currentUserId}`));
+    const fetchUserRefs = await authFetch(`/api/referrals/user/${currentUserId}`);
     const userRefsJson = await fetchUserRefs.json();
 
     let foundMockRecord = null;
@@ -217,7 +218,7 @@ export async function runReferralFlowDiagnostic(params?: {
     // Clean up Supabase mock row and server test cache if direct insert succeeded
     try {
       await supabase.from('referrals').delete().eq('referred_id', mockReferredId);
-      await fetch(getApiUrl('/api/referrals/admin/purge-diagnostic-test'), {
+      await authFetch('/api/referrals/admin/purge-diagnostic-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ referredId: mockReferredId, referredEmail: mockReferredEmail })

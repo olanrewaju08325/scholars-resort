@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { authFetch } from '@/lib/apiAuth';
 import { SafeDataFetcher } from '@/utils/safeDataFetcher';
 
 export interface DailyQuoteItem {
@@ -135,7 +136,7 @@ export class DailyQuoteService {
 
       // 1. Persist to server API
       try {
-        await fetch('/api/quotes/save', {
+        await authFetch('/api/quotes/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newEntry)

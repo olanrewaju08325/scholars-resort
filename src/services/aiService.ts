@@ -370,13 +370,22 @@ export function stripThinkTags(text: string): string {
 
 export const callGroqAPI = async (
   messages: any,
-  model?: string,
+  modelOrOptions?: string | { model?: string; temperature?: number; requireLiveAi?: boolean },
   temperature = 0.7,
   options?: { requireLiveAi?: boolean }
 ): Promise<string> => {
   if (!aiCircuitBreaker.canAttempt()) {
     console.warn('[AI Circuit Breaker] Currently OPEN. Waiting for recovery timeout.');
   }
+
+  const resolvedModelArg = typeof modelOrOptions === 'string' ? modelOrOptions : modelOrOptions?.model;
+  const resolvedTempArg =
+    typeof modelOrOptions === 'object' && modelOrOptions?.temperature !== undefined
+      ? modelOrOptions.temperature
+      : temperature;
+  const resolvedRequireLive =
+    Boolean(options?.requireLiveAi) ||
+    Boolean(typeof modelOrOptions === 'object' && modelOrOptions?.requireLiveAi);
 
   let messageList: Array<{ role: string; content: string }> = [];
   if (typeof messages === 'string') {
@@ -400,8 +409,8 @@ export const callGroqAPI = async (
     throw new Error(limitCheck.warning || 'AI usage limit reached.');
   }
 
-  const normalizedModel = model
-    ? (model === 'qwen/qwen3.8-27b' || model === 'qwen/qwen3.6-27b' ? 'qwen/qwen3-32b' : model)
+  const normalizedModel = resolvedModelArg
+    ? (resolvedModelArg === 'qwen/qwen3.8-27b' || resolvedModelArg === 'qwen/qwen3.6-27b' ? 'qwen/qwen3-32b' : resolvedModelArg)
     : undefined;
 
   let liveErrorMsg = '';
@@ -427,8 +436,8 @@ export const callGroqAPI = async (
 
     const payloadBody: Record<string, any> = {
       messages: sanitizedMessages,
-      temperature: Math.min(2.0, Math.max(0.0, Number(temperature) || 0.7)),
-      requireLiveAi: Boolean(options?.requireLiveAi)
+      temperature: Math.min(2.0, Math.max(0.0, Number(resolvedTempArg) || 0.7)),
+      requireLiveAi: resolvedRequireLive
     };
     if (normalizedModel) {
       payloadBody.model = normalizedModel;

@@ -8,11 +8,33 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 
+import { getApiUrl } from '../lib/utils';
+
 const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
 
 const isAdminRole = (role?: string | null): boolean => {
   const normalized = String(role || '').toLowerCase().trim();
   return normalized === 'admin' || normalized === 'super_admin' || normalized === 'superadmin';
+};
+
+const isNetworkOrMissingSessionError = (err: any): boolean => {
+  const lower = String(err?.message || err?.error_description || err?.msg || '').toLowerCase();
+  const status = Number(err?.status || 0);
+  if (lower.includes('invalid login credentials') || lower.includes('email not confirmed')) {
+    return false;
+  }
+  return (
+    status === 503 ||
+    status === 0 && !lower ||
+    lower.includes('unreachable') ||
+    lower.includes('network_error') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('network') ||
+    lower.includes('timed out') ||
+    lower.includes('auth session or user missing') ||
+    lower.includes('session missing') ||
+    lower.includes('refresh token')
+  );
 };
 
 const Login = () => {
@@ -32,30 +54,42 @@ const Login = () => {
     const cleanEmail = email.trim().toLowerCase();
     const isMasterAdmin = AUTHORIZED_ADMIN_EMAILS.includes(cleanEmail);
 
-    // Strict Maintenance Mode Check from Supabase DB settings
-    try {
-      const { data: adminData } = await supabase
-        .from('admin_settings')
-        .select('setting_value')
-        .eq('setting_key', 'maintenance_mode')
-        .maybeSingle();
-
-      const isMaint = adminData?.setting_value?.enabled;
-      if (isMaint && !isMasterAdmin) {
-        const { data: profileCheck } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('email', cleanEmail)
-          .maybeSingle();
-
-        if (!isAdminRole(profileCheck?.role)) {
-          setError('Platform is currently under scheduled maintenance. Non-master administrative accounts are restricted from logging in.');
-          setLoading(false);
-          return;
+    // Non-blocking fast maintenance mode pre-check (2.5s timeout so slow networks never stall login)
+    if (!isMasterAdmin) {
+      try {
+        let isMaint = false;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        try {
+          const maintRes = await fetch(getApiUrl('/api/auth/maintenance-status'), { signal: controller.signal });
+          if (maintRes.ok) {
+            const maintJson = await maintRes.json();
+            isMaint = Boolean(maintJson?.enabled);
+          }
+        } catch {
+          const sbCheck = await Promise.race([
+            supabase.from('admin_settings').select('setting_value').eq('setting_key', 'maintenance_mode').maybeSingle(),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+          ]);
+          isMaint = Boolean((sbCheck as any)?.data?.setting_value?.enabled);
+        } finally {
+          clearTimeout(timer);
         }
+
+        if (isMaint) {
+          const profRes = await Promise.race([
+            supabase.from('profiles').select('role').eq('email', cleanEmail).maybeSingle(),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+          ]);
+          if (!isAdminRole((profRes as any)?.data?.role)) {
+            setError('Platform is currently under scheduled maintenance. Non-master administrative accounts are restricted from logging in.');
+            setLoading(false);
+            return;
+          }
+        }
+      } catch (mErr) {
+        console.warn('Maintenance pre-check notice:', mErr);
       }
-    } catch (mErr) {
-      console.warn('Maintenance pre-check notice:', mErr);
     }
 
     const attemptSignIn = async () => {
@@ -65,10 +99,20 @@ const Login = () => {
       });
     };
 
-    let { data: authData, error: signInError } = await attemptSignIn();
+    let authData: any = null;
+    let signInError: any = null;
+    let relayProfile: any = null;
+
+    try {
+      const initialResult = await attemptSignIn();
+      authData = initialResult.data;
+      signInError = initialResult.error;
+    } catch (caught: any) {
+      signInError = caught;
+    }
 
     // Recover automatically if stale/corrupted local storage or transient GoTrue token error triggered "Auth session or user missing"
-    const errMsgLower = (signInError?.message || '').toLowerCase();
+    const errMsgLower = String(signInError?.message || '').toLowerCase();
     const needsCleanRetry =
       errMsgLower.includes('auth session or user missing') ||
       errMsgLower.includes('session missing') ||
@@ -80,15 +124,62 @@ const Login = () => {
       try {
         await supabase.auth.signOut({ scope: 'local' });
       } catch (_) {}
-      const retryResult = await attemptSignIn();
-      authData = retryResult.data;
-      signInError = retryResult.error;
+      try {
+        const retryResult = await attemptSignIn();
+        authData = retryResult.data;
+        signInError = retryResult.error;
+      } catch (caught: any) {
+        signInError = caught;
+      }
+    }
+
+    // Fall back to backend /api/auth/login relay whenever browser Supabase Auth hits network/503/missing-session errors
+    if ((signInError && isNetworkOrMissingSessionError(signInError)) || (!signInError && (!authData?.session || !authData?.user))) {
+      clearStaleSupabaseAuthStorage();
+      try {
+        const relayRes = await fetch(getApiUrl('/api/auth/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password })
+        });
+        const relayJson = await relayRes.json().catch(() => ({}));
+
+        if (relayRes.ok && relayJson?.success && relayJson?.session?.access_token && relayJson?.session?.refresh_token) {
+          relayProfile = relayJson.profile || null;
+          if (relayProfile) {
+            try {
+              localStorage.setItem('scholars_cached_profile', JSON.stringify(relayProfile));
+            } catch {}
+          }
+          const { data: setSessData, error: setSessErr } = await supabase.auth.setSession({
+            access_token: relayJson.session.access_token,
+            refresh_token: relayJson.session.refresh_token
+          });
+          if (!setSessErr && setSessData?.session && setSessData?.user) {
+            authData = setSessData;
+            signInError = null;
+          } else {
+            authData = { user: relayJson.user, session: relayJson.session };
+            signInError = null;
+          }
+        } else if (relayRes.status === 401 || relayRes.status === 403 || relayRes.status === 400) {
+          setError(relayJson?.error || 'Incorrect email or password. Double-check your details or use Forgot Password.');
+          setLoading(false);
+          return;
+        } else if (relayJson?.error) {
+          signInError = { message: relayJson.error, code: relayJson.code, status: relayRes.status };
+        }
+      } catch (relayErr: any) {
+        if (!signInError) signInError = relayErr;
+      }
     }
 
     if (signInError) {
-      const msg = signInError.message || 'Sign-in failed.';
+      const msg = String(signInError?.message || 'Sign-in failed.');
       const lower = msg.toLowerCase();
-      if (lower.includes('auth session or user missing') || lower.includes('failed to fetch') || lower.includes('network')) {
+      if (signInError?.code === 'SUPABASE_PROJECT_PAUSED_OR_UNREACHABLE' || lower.includes('paused due to inactivity')) {
+        setError(msg);
+      } else if (isNetworkOrMissingSessionError(signInError)) {
         setError('Unable to reach the authentication server cleanly. Please check your internet connection and try again.');
       } else if (lower.includes('invalid login credentials')) {
         setError('Incorrect email or password. Double-check your details or use Forgot Password.');
@@ -105,17 +196,24 @@ const Login = () => {
       return;
     }
 
-    // Fetch user profile role to route directly to designated dashboard
+    // Fetch user profile role (or use profile returned from relay) to route directly to designated dashboard
     let targetRoute = '/dashboard';
     let userIsAdmin = isMasterAdmin;
 
     if (!userIsAdmin) {
       try {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('role, onboarding_completed')
-          .eq('id', authData.user.id)
-          .maybeSingle();
+        let prof = relayProfile;
+        if (!prof) {
+          const profRes = await Promise.race([
+            supabase
+              .from('profiles')
+              .select('role, onboarding_completed')
+              .eq('id', authData.user.id)
+              .maybeSingle(),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
+          ]);
+          prof = (profRes as any)?.data || null;
+        }
 
         if (isAdminRole(prof?.role)) {
           userIsAdmin = true;

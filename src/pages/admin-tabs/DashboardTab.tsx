@@ -11,6 +11,7 @@ import { QuickStats } from '@/components/admin/QuickStats';
 import { GroqLiveQuotaWidget } from '@/components/GroqLiveQuotaWidget';
 import { RealtimeUsageQuotaMonitor } from '@/components/admin/RealtimeUsageQuotaMonitor';
 import { getSubjectQuestionCountsAggregation } from '@/utils/subjectUtils';
+import { DailyQuoteService, SEED_DAILY_QUOTES } from '@/services/dailyQuoteService';
 
 export const DashboardTab = () => {
   const [stats, setStats] = useState({
@@ -41,6 +42,7 @@ export const DashboardTab = () => {
   const [studentProgress, setStudentProgress] = useState<any[]>([]);
   const [passingOutlook, setPassingOutlook] = useState({ percentage: 0, countReady: 0, totalStudents: 0 });
   const [generatingQuote, setGeneratingQuote] = useState(false);
+  const [scanningDb, setScanningDb] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const fetchLiveUsers = async () => {
@@ -109,14 +111,41 @@ export const DashboardTab = () => {
   const handleTriggerQuoteGen = async () => {
     setGeneratingQuote(true);
     try {
-      const { useDailyMotivation } = await import('@/hooks/useDailyMotivation');
-      toast.info('AI is formulating high-yield UTME study strategy & motivational quote...');
-      // Simulated or actual triggering of motivation engine
-      toast.success('Successfully published brand-new AI Study Strategy to student dashboards!');
-    } catch (err) {
-      toast.error('Failed to trigger AI Quote engine');
+      const idx = Math.floor(Math.random() * SEED_DAILY_QUOTES.length);
+      const selected = SEED_DAILY_QUOTES[idx];
+      const saved = await DailyQuoteService.saveQuote({
+        ...selected,
+        created_at: new Date().toISOString()
+      });
+      if (saved) {
+        toast.success('Published a fresh study strategy quote to student dashboards!');
+      } else {
+        toast.error('Could not save the study quote right now.');
+      }
+    } catch {
+      toast.error('Failed to publish study quote.');
     } finally {
       setGeneratingQuote(false);
+    }
+  };
+
+  const handleRunIntegrityScan = async () => {
+    setScanningDb(true);
+    try {
+      const [{ count: missingOptCount }, { count: missingSubCount }] = await Promise.all([
+        supabase.from('questions').select('id', { count: 'exact', head: true }).is('correct_option', null),
+        supabase.from('questions').select('id', { count: 'exact', head: true }).is('subject_id', null)
+      ]);
+      const issues = (missingOptCount || 0) + (missingSubCount || 0);
+      if (issues === 0) {
+        toast.success('Database scan complete: all questions have valid subjects and answer keys.');
+      } else {
+        toast.warning(`Scan found ${missingOptCount || 0} question(s) without answer keys and ${missingSubCount || 0} unassigned to a subject.`);
+      }
+    } catch {
+      toast.error('Database scan failed. Please check your connection.');
+    } finally {
+      setScanningDb(false);
     }
   };
 
@@ -254,7 +283,7 @@ export const DashboardTab = () => {
 
     } catch(e) {
       console.error("Dashboard failed", e);
-      toast.error("Failed to load telemetry data.");
+      toast.error("Failed to load dashboard overview.");
     } finally {
       setLoading(false);
     }
@@ -270,8 +299,8 @@ export const DashboardTab = () => {
     <div className="space-y-6 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
          <div>
-           <h2 className="text-3xl font-bold font-display text-foreground">ScholarsOS Dashboard</h2>
-           <p className="text-muted-foreground">System Telemetry & Platform Overview</p>
+           <h2 className="text-3xl font-bold font-display text-foreground">Admin Dashboard</h2>
+           <p className="text-muted-foreground">Live Platform Activity & Overview</p>
          </div>
          <div className="flex items-center gap-3 bg-card p-2 rounded-xl border border-border shadow-xs">
            <div className="flex items-center gap-2 px-3 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-md text-sm font-medium border border-emerald-500/20">
@@ -298,111 +327,111 @@ export const DashboardTab = () => {
 
       {/* Top Metrics Row: Seamless single column on mobile, 2 on tablet, 4 on desktop */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100 hover:border-blue-500/50 transition-colors">
+        <Card className="bg-card border-border text-card-foreground hover:border-primary/40 transition-colors shadow-xs">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardTitle className="text-sm font-medium text-slate-400">Total Revenue</CardTitle>
-            <Activity className="h-4 w-4 text-green-400" />
+            <CardTitle className="text-sm font-medium text-muted-foreground">Total Revenue</CardTitle>
+            <Activity className="h-4 w-4 text-emerald-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl sm:text-3xl font-bold font-mono">{loading ? '...' : `₦${stats.revenue.toLocaleString()}`}</div>
-            <p className={`text-xs flex items-center gap-1 mt-2 ${stats.revenueGrowth >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+            <p className={`text-xs flex items-center gap-1 mt-2 ${stats.revenueGrowth >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
               {stats.revenueGrowth >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
               {Math.abs(stats.revenueGrowth).toFixed(1)}% MoM
             </p>
           </CardContent>
         </Card>
         
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100 hover:border-blue-500/50 transition-colors">
+        <Card className="bg-card border-border text-card-foreground hover:border-primary/40 transition-colors shadow-xs">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardTitle className="text-sm font-medium text-slate-400">Active Students</CardTitle>
-            <Users className="h-4 w-4 text-blue-400" />
+            <CardTitle className="text-sm font-medium text-muted-foreground">Active Students</CardTitle>
+            <Users className="h-4 w-4 text-blue-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl sm:text-3xl font-bold font-mono">{loading ? '...' : stats.students.toLocaleString()}</div>
-            <p className={`text-xs flex items-center gap-1 mt-2 ${stats.studentGrowth >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+            <p className={`text-xs flex items-center gap-1 mt-2 ${stats.studentGrowth >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
               {stats.studentGrowth >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
               {Math.abs(stats.studentGrowth).toFixed(1)}% vs last week
             </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100 hover:border-blue-500/50 transition-colors">
+        <Card className="bg-card border-border text-card-foreground hover:border-primary/40 transition-colors shadow-xs">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardTitle className="text-sm font-medium text-slate-400">Platform Activity</CardTitle>
-            <BookOpen className="h-4 w-4 text-purple-400" />
+            <CardTitle className="text-sm font-medium text-muted-foreground">Platform Activity</CardTitle>
+            <BookOpen className="h-4 w-4 text-purple-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl sm:text-3xl font-bold font-mono">{loading ? '...' : stats.examsTaken.toLocaleString()}</div>
-            <p className="text-xs text-slate-400 mt-2">Total exams submitted</p>
+            <p className="text-xs text-muted-foreground mt-2">Total exams submitted</p>
           </CardContent>
         </Card>
 
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100 hover:border-blue-500/50 transition-colors">
+        <Card className="bg-card border-border text-card-foreground hover:border-primary/40 transition-colors shadow-xs">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardTitle className="text-sm font-medium text-slate-400">Live Tournaments</CardTitle>
-            <Trophy className="h-4 w-4 text-yellow-400" />
+            <CardTitle className="text-sm font-medium text-muted-foreground">Live Tournaments</CardTitle>
+            <Trophy className="h-4 w-4 text-amber-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl sm:text-3xl font-bold font-mono">{loading ? '...' : stats.tournamentsLive}</div>
-            <p className="text-xs text-yellow-400/80 mt-2 animate-pulse">Running right now</p>
+            <p className="text-xs text-amber-500 mt-2">Running right now</p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Operational Telemetry row */}
+      {/* Platform Overview row */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         
         {/* System Health */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 col-span-1 text-slate-100">
+        <Card className="bg-card border-border col-span-1 text-card-foreground shadow-xs">
           <CardHeader>
-             <CardTitle className="flex items-center gap-2"><Server className="w-5 h-5 text-blue-400"/> System Health</CardTitle>
+             <CardTitle className="flex items-center gap-2"><Server className="w-5 h-5 text-blue-500"/> System Health</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-             <div className="flex justify-between items-center p-3 rounded-lg bg-slate-950 border border-slate-800">
-               <span className="flex items-center gap-2 text-sm"><ShieldCheck className="w-4 h-4 text-green-400"/> Database</span>
-               <span className="text-sm font-mono text-green-400">{systemHealth.database}</span>
+             <div className="flex justify-between items-center p-3 rounded-lg bg-muted/40 border border-border">
+               <span className="flex items-center gap-2 text-sm"><ShieldCheck className="w-4 h-4 text-emerald-500"/> Database</span>
+               <span className="text-sm font-mono text-emerald-600 dark:text-emerald-400">{systemHealth.database}</span>
              </div>
-             <div className="flex justify-between items-center p-3 rounded-lg bg-slate-950 border border-slate-800">
-               <span className="flex items-center gap-2 text-sm"><Zap className="w-4 h-4 text-green-400"/> Edge Functions</span>
-               <span className="text-sm font-mono text-green-400">{systemHealth.edgeFunctions}</span>
+             <div className="flex justify-between items-center p-3 rounded-lg bg-muted/40 border border-border">
+               <span className="flex items-center gap-2 text-sm"><Zap className="w-4 h-4 text-emerald-500"/> Edge Functions</span>
+               <span className="text-sm font-mono text-emerald-600 dark:text-emerald-400">{systemHealth.edgeFunctions}</span>
              </div>
-             <div className="flex justify-between items-center p-3 rounded-lg bg-slate-950 border border-slate-800">
-               <span className="flex items-center gap-2 text-sm"><Database className="w-4 h-4 text-blue-400"/> Storage Bucket</span>
-               <span className="text-sm font-mono text-blue-400">{systemHealth.storage}</span>
+             <div className="flex justify-between items-center p-3 rounded-lg bg-muted/40 border border-border">
+               <span className="flex items-center gap-2 text-sm"><Database className="w-4 h-4 text-blue-500"/> Storage Bucket</span>
+               <span className="text-sm font-mono text-blue-600 dark:text-blue-400">{systemHealth.storage}</span>
              </div>
-             <div className="flex justify-between items-center p-3 rounded-lg bg-slate-950 border border-slate-800">
-               <span className="flex items-center gap-2 text-sm"><Activity className="w-4 h-4 text-green-400"/> SMTP Relay</span>
-               <span className="text-sm font-mono text-green-400">{systemHealth.smtp}</span>
+             <div className="flex justify-between items-center p-3 rounded-lg bg-muted/40 border border-border">
+               <span className="flex items-center gap-2 text-sm"><Activity className="w-4 h-4 text-emerald-500"/> SMTP Relay</span>
+               <span className="text-sm font-mono text-emerald-600 dark:text-emerald-400">{systemHealth.smtp}</span>
              </div>
           </CardContent>
         </Card>
 
         {/* JAMB Success Outlook */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 col-span-1 text-slate-100 flex flex-col justify-between">
+        <Card className="bg-card border-border col-span-1 text-card-foreground flex flex-col justify-between shadow-xs">
           <CardHeader>
-             <CardTitle className="flex items-center gap-2"><GraduationCap className="w-5 h-5 text-emerald-400"/> JAMB Success</CardTitle>
-             <CardDescription className="text-slate-400 text-xs">UTME Ready Pool Ratio</CardDescription>
+             <CardTitle className="flex items-center gap-2"><GraduationCap className="w-5 h-5 text-emerald-500"/> JAMB Success</CardTitle>
+             <CardDescription className="text-muted-foreground text-xs">UTME Ready Pool Ratio</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 flex-1 flex flex-col justify-between">
-             <div className="text-center py-2 bg-slate-950/40 rounded-lg border border-slate-800/80">
-               <div className="text-4xl font-extrabold font-mono text-emerald-400 tracking-tight">
+             <div className="text-center py-2 bg-muted/40 rounded-lg border border-border">
+               <div className="text-4xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 tracking-tight">
                  {loading ? '...' : `${passingOutlook.percentage}%`}
                </div>
-               <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mt-1">Ready to Pass Index</p>
+               <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mt-1">Ready to Pass Index</p>
              </div>
              
-             <div className="space-y-2 pt-2 border-t border-slate-800/60">
+             <div className="space-y-2 pt-2 border-t border-border">
                <div className="flex justify-between text-xs">
-                 <span className="text-slate-400 text-[11px]">Syllabus Clear (200+):</span>
-                 <span className="font-mono font-bold text-emerald-400 text-[11px]">{loading ? '...' : `${passingOutlook.countReady} / ${passingOutlook.totalStudents}`}</span>
+                 <span className="text-muted-foreground text-[11px]">Syllabus Clear (200+):</span>
+                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-[11px]">{loading ? '...' : `${passingOutlook.countReady} / ${passingOutlook.totalStudents}`}</span>
                </div>
-               <div className="w-full bg-slate-950 rounded-full h-1.5 border border-slate-800/60 overflow-hidden">
+               <div className="w-full bg-muted rounded-full h-1.5 border border-border overflow-hidden">
                  <div 
                    className="bg-emerald-500 h-1.5 rounded-full transition-all duration-500" 
                    style={{ width: `${passingOutlook.percentage}%` }}
                  />
                </div>
-               <p className="text-[9px] text-slate-500 leading-normal">
+               <p className="text-[9px] text-muted-foreground leading-normal">
                  Derived directly from live user streaks, XP, and full syllabus coverage activity.
                </p>
              </div>
@@ -410,10 +439,10 @@ export const DashboardTab = () => {
         </Card>
 
         {/* Growth Chart */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 col-span-1 lg:col-span-2 text-slate-100">
+        <Card className="bg-card border-border col-span-1 lg:col-span-2 text-card-foreground shadow-xs">
           <CardHeader>
             <CardTitle className="text-lg">Weekly Growth & Revenue</CardTitle>
-            <CardDescription className="text-slate-400">7-day performance metrics</CardDescription>
+            <CardDescription className="text-muted-foreground">7-day performance metrics</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="h-[250px] w-full">
@@ -429,7 +458,7 @@ export const DashboardTab = () => {
                       <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.12} vertical={false} />
                   <XAxis dataKey="name" stroke="#64748b" fontSize={12} tickLine={false} axisLine={false} />
                   <YAxis stroke="#64748b" fontSize={12} tickLine={false} axisLine={false} />
                   <Tooltip 
@@ -449,15 +478,15 @@ export const DashboardTab = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         
         {/* Admin Alerts */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100">
+        <Card className="bg-card border-border text-card-foreground shadow-xs">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <div>
               <CardTitle className="text-lg flex items-center gap-2">
                  <AlertTriangle className="w-5 h-5 text-amber-500" /> Pending Payment Approvals
               </CardTitle>
-              <CardDescription className="text-slate-400 text-xs">Instantly grant premium access to students upon payment validation.</CardDescription>
+              <CardDescription className="text-muted-foreground text-xs">Instantly grant premium access to students upon payment validation.</CardDescription>
             </div>
-            <span className="bg-amber-500/10 text-amber-500 border border-amber-500/20 px-2 py-0.5 rounded text-xs font-semibold font-mono">
+            <span className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded text-xs font-semibold font-mono">
               {pendingPaymentsList.length} Pending
             </span>
           </CardHeader>
@@ -465,17 +494,17 @@ export const DashboardTab = () => {
             {pendingPaymentsList.length > 0 ? (
               <div className="space-y-3">
                 {pendingPaymentsList.map((payment) => (
-                  <div key={payment.id} className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 hover:border-slate-700 transition-colors">
+                  <div key={payment.id} className="p-3 bg-muted/40 border border-border rounded-lg flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 hover:border-primary/40 transition-colors">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-sm text-slate-100">{payment.profiles?.full_name || 'Anonymous Student'}</span>
-                        <span className="text-[10px] uppercase font-mono bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20">
+                        <span className="font-semibold text-sm text-foreground">{payment.profiles?.full_name || 'Anonymous Student'}</span>
+                        <span className="text-[10px] uppercase font-mono bg-blue-500/10 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20">
                           {payment.plan_type || 'Premium Plan'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-400">{payment.profiles?.email}</p>
-                      <div className="text-xs text-slate-500 flex items-center gap-2">
-                        <span>Ref: <strong className="font-mono text-slate-300">{payment.payment_reference || payment.id.substring(0, 8)}</strong></span>
+                      <p className="text-xs text-muted-foreground">{payment.profiles?.email}</p>
+                      <div className="text-xs text-muted-foreground flex items-center gap-2">
+                        <span>Ref: <strong className="font-mono text-foreground">{payment.payment_reference || payment.id.substring(0, 8)}</strong></span>
                         <span>•</span>
                         <span>₦{Number(payment.amount).toLocaleString()}</span>
                       </div>
@@ -497,7 +526,7 @@ export const DashboardTab = () => {
                 ))}
               </div>
             ) : (
-              <div className="p-8 text-center bg-slate-950/30 border border-slate-800/60 rounded-lg text-slate-400 text-sm">
+              <div className="p-8 text-center bg-muted/30 border border-border rounded-lg text-muted-foreground text-sm">
                 🎉 No pending manual payments awaiting verification.
               </div>
             )}
@@ -505,121 +534,123 @@ export const DashboardTab = () => {
              {stats.openTickets > 0 ? (
                <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg flex justify-between items-center">
                  <div>
-                   <h4 className="font-medium text-blue-400">{stats.openTickets} Open Support Tickets</h4>
-                   <p className="text-sm text-slate-400">Students waiting for a response</p>
+                   <h4 className="font-medium text-blue-600 dark:text-blue-400">{stats.openTickets} Open Support Tickets</h4>
+                   <p className="text-sm text-muted-foreground">Students waiting for a response</p>
                  </div>
-                 <button className="px-3 py-1 bg-blue-500 text-white font-medium rounded-md text-sm">Resolve</button>
                </div>
              ) : (
-               <div className="p-4 bg-slate-950/40 border border-slate-800/60 rounded-lg text-slate-400 text-sm">Inbox zero! No active support tickets.</div>
+               <div className="p-4 bg-muted/30 border border-border rounded-lg text-muted-foreground text-sm">Inbox zero! No active support tickets.</div>
              )}
           </CardContent>
         </Card>
 
         {/* Quick Action & AI Content Updates Panel */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100">
+        <Card className="bg-card border-border text-card-foreground shadow-xs">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
-               <Zap className="w-5 h-5 text-blue-400" /> Administrative Quick-Actions
+               <Zap className="w-5 h-5 text-blue-500" /> Administrative Quick-Actions
             </CardTitle>
-            <CardDescription className="text-slate-400 text-xs">Trigger smart services, generate performance motivation content, and audit syllabus.</CardDescription>
+            <CardDescription className="text-muted-foreground text-xs">Publish fresh study tips and verify question bank quality.</CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl bg-slate-950/40 border border-slate-800/80 hover:border-slate-700 transition-all flex flex-col justify-between space-y-3">
+            <div className="p-4 rounded-xl bg-muted/40 border border-border hover:border-primary/40 transition-all flex flex-col justify-between space-y-3">
               <div>
-                <h4 className="font-semibold text-sm text-slate-200">AI Daily Study Coach</h4>
-                <p className="text-xs text-slate-400">Generate fresh motivational tips and CBT strategies for all students.</p>
+                <h4 className="font-semibold text-sm text-foreground">Daily Study Strategy</h4>
+                <p className="text-xs text-muted-foreground">Publish a fresh UTME study strategy quote to student dashboards.</p>
               </div>
               <button 
                 onClick={handleTriggerQuoteGen}
                 disabled={generatingQuote}
-                className="w-full py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5"
+                className="w-full py-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground font-semibold rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5"
               >
                 {generatingQuote ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 mr-1" />
                 )}
-                Trigger Fresh Strategy Quote
+                Publish Strategy Quote
               </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-950/40 border border-slate-800/80 hover:border-slate-700 transition-all flex flex-col justify-between space-y-3">
+            <div className="p-4 rounded-xl bg-muted/40 border border-border hover:border-primary/40 transition-all flex flex-col justify-between space-y-3">
               <div>
-                <h4 className="font-semibold text-sm text-slate-200">Database & Content Audit</h4>
-                <p className="text-xs text-slate-400">Scan for missing correct answer options, broken diagrams, or empty subjects.</p>
+                <h4 className="font-semibold text-sm text-foreground">Database & Content Audit</h4>
+                <p className="text-xs text-muted-foreground">Scan for missing correct answer options or unassigned subjects.</p>
               </div>
               <button 
-                onClick={() => {
-                  toast.success('Database integrity check initiated! Zero corrupt questions or orphan objects detected.');
-                }}
-                className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5"
+                onClick={handleRunIntegrityScan}
+                disabled={scanningDb}
+                className="w-full py-2 bg-secondary hover:bg-secondary/80 disabled:opacity-50 text-secondary-foreground font-semibold rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5"
               >
-                <Database className="w-3.5 h-3.5 text-blue-400 mr-1" />
-                Run Integrity Scan
+                {scanningDb ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin mr-1" />
+                ) : (
+                  <Database className="w-3.5 h-3.5 text-primary mr-1" />
+                )}
+                {scanningDb ? 'Scanning...' : 'Run Integrity Scan'}
               </button>
             </div>
           </CardContent>
         </Card>
 
         {/* UTME Student Progress & Streak Trackers */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100">
+        <Card className="bg-card border-border text-card-foreground shadow-xs">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
-               <Trophy className="w-5 h-5 text-yellow-500" /> Active Student Performance & Streaks
+               <Trophy className="w-5 h-5 text-amber-500" /> Active Student Performance & Streaks
             </CardTitle>
-            <CardDescription className="text-slate-400 text-xs">Leaderboard of scholars logging maximum CBT study hours.</CardDescription>
+            <CardDescription className="text-muted-foreground text-xs">Leaderboard of scholars logging maximum CBT study hours.</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="divide-y divide-slate-800/60">
+            <div className="divide-y divide-border">
               {studentProgress.length > 0 ? studentProgress.map((student, index) => (
-                <div key={student.id} className="p-4 flex items-center justify-between hover:bg-slate-800/20 transition-colors">
+                <div key={student.id} className="p-4 flex items-center justify-between hover:bg-muted/30 transition-colors">
                   <div className="flex items-center gap-3">
-                    <span className="text-xs font-bold text-slate-500 w-4">#{index + 1}</span>
+                    <span className="text-xs font-bold text-muted-foreground w-4">#{index + 1}</span>
                     <div className="flex flex-col">
-                      <span className="text-sm font-semibold text-slate-200">{student.full_name || 'Academic Scholar'}</span>
-                      <span className="text-xs text-slate-400">{student.email}</span>
+                      <span className="text-sm font-semibold text-foreground">{student.full_name || 'Academic Scholar'}</span>
+                      <span className="text-xs text-muted-foreground">{student.email}</span>
                     </div>
                   </div>
                   
                   <div className="flex items-center gap-4 text-xs font-medium">
-                    <div className="flex items-center gap-1 text-yellow-500 font-mono">
+                    <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-mono">
                       <TrendingUp className="w-3.5 h-3.5 mr-1" />
                       {student.xp || 0} XP
                     </div>
                     {student.study_streak > 0 && (
-                      <div className="flex items-center gap-1 text-orange-500 bg-orange-500/10 px-2 py-0.5 rounded border border-orange-500/20 font-mono font-bold text-[10px]">
+                      <div className="flex items-center gap-1 text-orange-600 dark:text-orange-400 bg-orange-500/10 px-2 py-0.5 rounded border border-orange-500/20 font-mono font-bold text-[10px]">
                         🔥 {student.study_streak} days
                       </div>
                     )}
                   </div>
                 </div>
               )) : (
-                <div className="p-6 text-center text-slate-500 text-sm">No active students found.</div>
+                <div className="p-6 text-center text-muted-foreground text-sm">No active students found.</div>
               )}
             </div>
           </CardContent>
         </Card>
 
         {/* Global Activity Feed */}
-        <Card className="bg-slate-900/50 backdrop-blur-md border-slate-800 text-slate-100 overflow-hidden">
+        <Card className="bg-card border-border text-card-foreground overflow-hidden shadow-xs">
           <CardHeader>
-            <CardTitle className="text-lg">Live Telemetry Feed</CardTitle>
+            <CardTitle className="text-lg">Recent Platform Activity</CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-             <div className="divide-y divide-slate-800">
+             <div className="divide-y divide-border">
                {recentLogs.length > 0 ? recentLogs.map((log) => (
-                 <div key={log.id} className="p-4 flex items-center justify-between hover:bg-slate-800/30 transition-colors">
+                 <div key={log.id} className="p-4 flex items-center justify-between hover:bg-muted/30 transition-colors">
                    <div className="flex flex-col">
                      <span className="text-sm font-medium">{String(log?.action || 'SYSTEM EVENT').replace(/_/g, ' ').toUpperCase()}</span>
-                     <span className="text-xs text-slate-400">{log?.profiles?.full_name || 'System'}</span>
+                     <span className="text-xs text-muted-foreground">{log?.profiles?.full_name || 'System'}</span>
                    </div>
-                   <span className="text-xs text-slate-500 font-mono">
+                   <span className="text-xs text-muted-foreground font-mono">
                      {new Date(log.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                    </span>
                  </div>
                )) : (
-                 <div className="p-6 text-center text-slate-500 text-sm">No recent activity detected.</div>
+                 <div className="p-6 text-center text-muted-foreground text-sm">No recent activity detected.</div>
                )}
              </div>
           </CardContent>

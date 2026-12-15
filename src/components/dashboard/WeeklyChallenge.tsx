@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { Swords, Trophy, CheckCircle, XCircle, Clock, Users, Sparkles } from 'lucide-react';
 
 export const WeeklyChallenge = () => {
-  const { profile } = useAuth();
+  const { profile, refreshProfile } = useAuth();
   const [challenge, setChallenge] = useState<any>(null);
   const [submission, setSubmission] = useState<any>(null);
   const [selectedAnswer, setSelectedAnswer] = useState<string>('');

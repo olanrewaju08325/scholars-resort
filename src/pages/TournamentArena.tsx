@@ -97,7 +97,7 @@ export default function TournamentArena() {
             setTournament(freshUnlock.tournament);
             toast.success("Tournament start time reached! Duel unlocked.");
           }
-        }).catch((err) => {
+        }, (err) => {
           console.warn('[TournamentArena] Re-validation notice:', err);
         });
       } else {

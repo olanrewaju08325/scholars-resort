@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import { authFetch } from '@/lib/apiAuth';
 import { toast } from 'sonner';
 import { Target, CalendarDays, Save, Clock, Zap, TrendingUp } from 'lucide-react';
 
@@ -37,7 +38,7 @@ export const StudyGoalTracker = () => {
 
     // 2. Try server API
     try {
-      const res = await fetch(`/api/user/study-goal?user_id=${encodeURIComponent(profile.id)}`);
+      const res = await authFetch(`/api/user/study-goal?user_id=${encodeURIComponent(profile.id)}`);
       const json = await res.json();
       if (json?.success && json.goal) {
         setGoal(json.goal);
@@ -94,7 +95,7 @@ export const StudyGoalTracker = () => {
 
     // Save to server API
     try {
-      await fetch('/api/user/study-goal', {
+      await authFetch('/api/user/study-goal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(goalPayload)

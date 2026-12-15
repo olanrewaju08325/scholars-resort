@@ -98,7 +98,7 @@ export const ScholarshipTab = () => {
 
     // 2. Fetch Applications (Server API + Supabase)
     try {
-      const res = await fetch(getApiUrl('/api/scholarships/applications'));
+      const res = await authFetch('/api/scholarships/applications');
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.applications)) {

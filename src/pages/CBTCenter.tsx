@@ -49,18 +49,20 @@ export default function CBTCenter() {
   const [expandedMistakeId, setExpandedMistakeId] = useState<string | null>(null);
   const [isPqModalOpen, setIsPqModalOpen] = useState(false);
   const [isAiMockModalOpen, setIsAiMockModalOpen] = useState(false);
+  const [showClearMistakesConfirm, setShowClearMistakesConfirm] = useState(false);
 
   const navigate = useNavigate();
   const { profile } = useAuth();
   const { abandonCurrentExam } = useExamCleanup();
   const { isLocked, isStarting, startExamWithLock } = useExamSessionContext();
   const { 
-    hasActiveConflict, 
-    conflictDetails, 
     validateBeforeStart, 
+    isConflictDialogOpen, 
+    conflictResult, 
+    isCleaningUp, 
+    handleResume, 
     handleDiscardAndProceed, 
-    handleResumeConflict, 
-    dismissConflict 
+    closeConflictDialog 
   } = useSessionValidator();
 
   const handleLaunchExam = async (path: string = '/exam') => {
@@ -305,7 +307,7 @@ export default function CBTCenter() {
           tournament_id: t.id,
           legacy_id: t.legacy_id,
           user_id: profile.id,
-          user_name: profile.full_name || profile.name || 'Scholar',
+          user_name: profile.full_name || profile.email || 'Scholar',
           user_email: profile.email || ''
         })
       });
@@ -764,20 +766,41 @@ export default function CBTCenter() {
 
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {mistakes.length > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
-                    onClick={() => {
-                      if (window.confirm("Are you sure you want to clear your mistake bank?")) {
-                        localStorage.removeItem('jamb_mistake_bank');
-                        setMistakes([]);
-                        toast.success("Mistake bank cleared.");
-                      }
-                    }}
-                  >
-                    <Trash2 className="w-4 h-4 mr-1.5" /> Clear Bank
-                  </Button>
+                  showClearMistakesConfirm ? (
+                    <div className="flex items-center gap-2 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1">
+                      <span className="text-xs font-medium text-rose-500">Clear bank?</span>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => {
+                          localStorage.removeItem('jamb_mistake_bank');
+                          setMistakes([]);
+                          setShowClearMistakesConfirm(false);
+                          toast.success("Mistake bank cleared.");
+                        }}
+                      >
+                        Yes
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setShowClearMistakesConfirm(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
+                      onClick={() => setShowClearMistakesConfirm(true)}
+                    >
+                      <Trash2 className="w-4 h-4 mr-1.5" /> Clear Bank
+                    </Button>
+                  )
                 )}
 
                 <Button
@@ -1094,11 +1117,12 @@ export default function CBTCenter() {
       />
 
       <ActiveExamConflictDialog
-        isOpen={hasActiveConflict}
-        conflictDetails={conflictDetails}
-        onResume={handleResumeConflict}
-        onDiscard={handleDiscardAndProceed}
-        onCancel={dismissConflict}
+        isOpen={isConflictDialogOpen}
+        onClose={closeConflictDialog}
+        sessionCheckResult={conflictResult}
+        onResume={handleResume}
+        onDiscardAndProceed={handleDiscardAndProceed}
+        isProcessing={isCleaningUp}
       />
 
     </div>

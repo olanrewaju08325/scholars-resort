@@ -15,7 +15,7 @@ import { callGroqAPI, stripThinkTags } from '@/services/aiService';
 import { ExplanationCacheService, isGenericOrLazyExplanation } from '@/services/explanationCacheService';
 import { saveCompletedOfflineSession } from '@/lib/offlineStore';
 import { recordTopicScore } from '@/services/topicProgressService';
-import { fetchQuestionsForSubject, checkSubjectDataIntegrity } from '@/utils/subjectUtils';
+import { fetchQuestionsForSubject, checkSubjectDataIntegrity, isUUID } from '@/utils/subjectUtils';
 import { cleanQuestionText, cleanOptionText, ContentNormalizer, checkIsCorrect } from '@/utils/questionUtils';
 import { MathText } from '@/components/MathText';
 import { QuestionFlowService, type ExamMode } from '@/services/questionFlowService';
@@ -734,8 +734,7 @@ D) ...
           .from('questions')
           .update({ explanation: finalExp })
           .eq('id', q.id)
-          .then(() => {})
-          .catch(() => {});
+          .then(() => {}, () => {});
       }
     } catch (err) {
       toast.error('AI request failed.');
@@ -774,6 +773,7 @@ D) ...
   }
 
   const q = currentQ;
+  const activeSubject = state?.subjectName || state?.subject || q?.subject_name || (q as any)?.subjects?.name || '';
   const answeredCount = Object.keys(answersMap).length;
 
   const handleTakeSnapshot = async () => {
@@ -788,7 +788,7 @@ D) ...
         sessionTitle: `Practice: ${selectedSubject} (${selectedYear})`,
         questions,
         answers: answersMap,
-        currentQuestionIndex: currentIndex,
+        currentQuestionIdx: currentIndex,
         timeLeftSeconds: timeRemaining || 3600,
         totalTimeSeconds: 3600,
         flaggedIndices: [],

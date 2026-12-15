@@ -7,6 +7,7 @@ import { MathText } from '@/components/MathText';
 import { supabase } from '@/lib/supabase';
 import { recordStudyAction } from '@/lib/streakService';
 import { ContentNormalizer, type NormalizedQuestion } from '@/utils/ContentNormalizer';
+import { normalizeToCanonicalSubjectName } from '@/utils/subjectTaxonomy';
 import { toast } from 'sonner';
 
 interface DailyFiveQuestionDrillProps {
@@ -61,20 +62,29 @@ export const DailyFiveQuestionDrill: React.FC<DailyFiveQuestionDrillProps> = ({ 
             subs.forEach((s: any) => {
               if (s.id && s.name) subjectIdToName[s.id] = s.name;
             });
+            const selectedCanonicals = new Set(
+              selectedSubjects.map((us) => normalizeToCanonicalSubjectName(us))
+            );
             targetSubjectIds = subs
-              .filter((s: any) => selectedSubjects.some(us => us.toLowerCase() === s.name.toLowerCase() || s.name.toLowerCase().includes(us.toLowerCase())))
+              .filter((s: any) => selectedCanonicals.has(normalizeToCanonicalSubjectName(s.name || '')))
               .map((s: any) => s.id);
           }
         } catch {}
 
         // Helper to validate questions
+        const selectedCanonicals = new Set(
+          selectedSubjects.map((us) => normalizeToCanonicalSubjectName(us))
+        );
         const filterValidOptions = (rawList: any[]): NormalizedQuestion[] => {
-          return ContentNormalizer.normalizeStream(rawList).map(q => {
+          return ContentNormalizer.normalizeStream((rawList || []).filter((r: any) => r?.is_active !== false)).map(q => {
             if (!q.subject_name && q.subject_id && subjectIdToName[q.subject_id]) {
               q.subject_name = subjectIdToName[q.subject_id];
             }
             return q;
           }).filter(q => {
+            if (q.subject_name && !selectedCanonicals.has(normalizeToCanonicalSubjectName(q.subject_name))) {
+              return false;
+            }
             if (!q.question_text || q.question_text.trim().length < 5) return false;
             if (!Array.isArray(q.options) || q.options.length < 2) return false;
             const validOptions = q.options.filter(o => o.text && o.text.trim().length > 0);
@@ -82,7 +92,7 @@ export const DailyFiveQuestionDrill: React.FC<DailyFiveQuestionDrillProps> = ({ 
           });
         };
 
-        // 3. Query questions filtered strictly by selected subjects if IDs exist
+        // 3. Query questions filtered strictly by selected subjects
         let candidateQuestions: any[] = [];
         if (targetSubjectIds.length > 0) {
           const { data: subjectQs } = await supabase
@@ -90,34 +100,14 @@ export const DailyFiveQuestionDrill: React.FC<DailyFiveQuestionDrillProps> = ({ 
             .select('*, subjects(name)')
             .eq('is_active', true)
             .in('subject_id', targetSubjectIds)
-            .limit(50);
+            .limit(60);
 
           if (subjectQs) candidateQuestions.push(...subjectQs);
         }
 
-        let validNormalized = filterValidOptions(candidateQuestions);
+        const validNormalized = filterValidOptions(candidateQuestions);
 
-        // Fallback: fetch active questions generally if needed
-        if (validNormalized.length < 5) {
-          const { data: fallbackData } = await supabase
-            .from('questions')
-            .select('*, subjects(name)')
-            .eq('is_active', true)
-            .limit(40);
-
-          if (fallbackData) {
-            const extraValid = filterValidOptions(fallbackData);
-            const existingIds = new Set(validNormalized.map(q => q.id));
-            extraValid.forEach(eq => {
-              if (!existingIds.has(eq.id)) {
-                validNormalized.push(eq);
-                existingIds.add(eq.id);
-              }
-            });
-          }
-        }
-
-        if (validNormalized.length >= 2) {
+        if (validNormalized.length >= 1) {
           const shuffled = validNormalized.sort(() => 0.5 - Math.random()).slice(0, 5);
           setQuestions(shuffled);
         }

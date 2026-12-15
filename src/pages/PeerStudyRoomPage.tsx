@@ -52,6 +52,7 @@ export const PeerStudyRoomPage: React.FC = () => {
   const [messages, setMessages] = useState<Array<any>>([]);
   const [isHandRaised, setIsHandRaised] = useState(false);
   const [showQuestionLauncher, setShowQuestionLauncher] = useState(false);
+  const [showCloseRoomConfirm, setShowCloseRoomConfirm] = useState(false);
 
   // References
   const wsRef = useRef<WebSocket | null>(null);
@@ -588,16 +589,22 @@ export const PeerStudyRoomPage: React.FC = () => {
     const handleExitRoom = async () => {
       if (selectedRoomId) {
         try {
-          await peerStudyRoomSync.leaveRoom(selectedRoomId, currentUserId);
+          await peerStudyRoomSync.trackActiveRoom(null);
+          await fetch(`/api/study-rooms/${encodeURIComponent(selectedRoomId)}/leave`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ participantId: currentUserId })
+          });
         } catch {}
       }
+      setShowCloseRoomConfirm(false);
       setSelectedRoomId(null);
       toast.info('You left the study room session.');
     };
 
-    const handleCloseAndEndRoom = async () => {
+    const confirmCloseAndEndRoom = async () => {
       if (!selectedRoomId) return;
-      if (!confirm('Are you sure you want to end and close this study room for all participants?')) return;
+      setShowCloseRoomConfirm(false);
       try {
         peerStudyRoomSync.broadcastRoomDeletion(selectedRoomId);
         await peerStudyRoomSync.deleteRoom(selectedRoomId);
@@ -625,14 +632,36 @@ export const PeerStudyRoomPage: React.FC = () => {
             </Button>
 
             {isCreatorOrAdmin && (
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={handleCloseAndEndRoom}
-                className="bg-rose-600 hover:bg-rose-700 text-white font-bold"
-              >
-                <X className="w-4 h-4 mr-1" /> End & Close Room
-              </Button>
+              showCloseRoomConfirm ? (
+                <div className="flex items-center gap-2 bg-rose-950/80 border border-rose-500/40 rounded-lg px-2.5 py-1">
+                  <span className="text-xs font-semibold text-rose-200">End room for everyone?</span>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={confirmCloseAndEndRoom}
+                    className="h-7 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 font-bold"
+                  >
+                    Yes, End
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowCloseRoomConfirm(false)}
+                    className="h-7 px-2 text-xs text-slate-300 hover:text-white"
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setShowCloseRoomConfirm(true)}
+                  className="bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                >
+                  <X className="w-4 h-4 mr-1" /> End & Close Room
+                </Button>
+              )
             )}
 
             <div>

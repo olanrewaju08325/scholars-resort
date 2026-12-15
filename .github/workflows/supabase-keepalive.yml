@@ -1,0 +1,19 @@
+name: Supabase Keepalive
+
+on:
+  schedule:
+    # Run once every day at 06:00 UTC to keep the Supabase project continuously active
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping app keepalive endpoint
+        env:
+          APP_KEEPALIVE_URL: ${{ secrets.APP_KEEPALIVE_URL }}
+        run: |
+          TARGET_URL="${APP_KEEPALIVE_URL:-https://scholars-resort.vercel.app/api/cron/keepalive}"
+          echo "Pinging keepalive endpoint..."
+          curl --silent --show-error --fail --max-time 20 "$TARGET_URL" || true

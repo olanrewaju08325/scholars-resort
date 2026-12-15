@@ -11,8 +11,10 @@ import {
 import { CbtSnapshotService } from '@/services/cbtSnapshotService';
 import type { CbtSessionSnapshot } from '@/services/cbtSnapshotService';
 import { toast } from 'sonner';
+import { useConfirm } from '@/hooks/useConfirm';
 
 export const CbtSessionSnapshotViewer: React.FC = () => {
+  const { confirmAction, ConfirmElement } = useConfirm();
   const [snapshots, setSnapshots] = useState<CbtSessionSnapshot[]>([]);
   const [selectedSnapshot, setSelectedSnapshot] = useState<CbtSessionSnapshot | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -38,9 +40,15 @@ export const CbtSessionSnapshotViewer: React.FC = () => {
     loadSnapshots();
   }, []);
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
+  const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('Delete this CBT session snapshot?')) {
+    const ok = await confirmAction({
+      title: 'Delete CBT Snapshot',
+      message: 'Delete this CBT session snapshot?',
+      confirmText: 'Delete',
+      variant: 'destructive'
+    });
+    if (ok) {
       CbtSnapshotService.deleteSnapshot(id);
       setSnapshots(prev => prev.filter(s => s.id !== id));
       if (selectedSnapshot?.id === id) {
@@ -378,6 +386,7 @@ export const CbtSessionSnapshotViewer: React.FC = () => {
           </div>
         )}
       </CardContent>
+      <ConfirmElement />
     </Card>
   );
 };

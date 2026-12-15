@@ -114,7 +114,7 @@ export class SystemUsageLimitService {
 
       // Persist to server API or DB
       try {
-        await fetch('/api/system-usage/limits', {
+        await authFetch('/api/system-usage/limits', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(limits)
@@ -189,7 +189,7 @@ export class SystemUsageLimitService {
       // 2. SMTP Real Usage - Authoritative sync with communication_logs and server API
       let serverSmtpLoaded = false;
       try {
-        const res = await apiHealthFetch('/api/system-usage');
+        const res = await authFetch('/api/system-usage');
         if (res.ok) {
           const sData = await res.json();
           if (sData?.smtp) {

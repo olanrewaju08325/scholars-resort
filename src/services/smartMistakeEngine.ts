@@ -42,7 +42,7 @@ export class SmartMistakeEngine {
       }
 
       if (!targetUserId) {
-        return this.getFallbackLocalSummaries();
+        return this.getLocalMistakeSummaries();
       }
 
       // Query session_answers joining questions, topics, subjects

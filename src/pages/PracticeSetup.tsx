@@ -63,7 +63,7 @@ const PracticeSetup = () => {
           const registeredSubs = profile?.utme_subjects || [];
           const filteredSubjects = (registeredSubs.length > 0 && profile?.role !== 'admin')
             ? res.data.filter((s: any) => 
-                registeredSubs.some((rs: string) => rs.toLowerCase() === s.name.toLowerCase())
+                registeredSubs.some((rs: string) => normalizeToCanonicalSubjectName(rs) === normalizeToCanonicalSubjectName(s.name || ''))
               )
             : res.data;
           
@@ -176,8 +176,7 @@ const PracticeSetup = () => {
                 setSelectedTopic(matched.id);
               }
             }
-          })
-          .catch(() => {
+          }, () => {
             setTopics(syllabusTopics);
           });
       }

@@ -183,7 +183,8 @@ export class QuestionClassificationService {
     for (let i = 0; i < total; i++) {
       const q = questions[i];
       const optionsArr = Array.isArray(q.options) ? q.options : [];
-      const subName = q.subjects?.name || q.subject_id;
+      const subjectRel = Array.isArray(q.subjects) ? q.subjects[0] : (q.subjects as any);
+      const subName = subjectRel?.name || q.subject_id;
 
       const result = this.classifySingleQuestion(
         q.question_text || '',

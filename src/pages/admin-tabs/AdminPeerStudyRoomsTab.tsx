@@ -25,9 +25,12 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import type { StudyRoomMeta } from '@/types/studyRoomTypes';
 import { peerStudyRoomSync } from '@/services/peerStudyRoomSync';
+import { authFetch } from '@/lib/apiAuth';
+import { useConfirm } from '@/hooks/useConfirm';
 
 export const AdminPeerStudyRoomsTab: React.FC = () => {
   const navigate = useNavigate();
+  const { confirmAction, ConfirmElement } = useConfirm();
   const [rooms, setRooms] = useState<StudyRoomMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -79,7 +82,7 @@ export const AdminPeerStudyRoomsTab: React.FC = () => {
     try {
       if (editingRoom) {
         // Update existing room
-        const res = await fetch(`/api/study-rooms/${editingRoom.roomId}`, {
+        const res = await authFetch(`/api/study-rooms/${editingRoom.roomId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -128,14 +131,20 @@ export const AdminPeerStudyRoomsTab: React.FC = () => {
   };
 
   const handleDeleteRoom = async (roomId: string, title: string) => {
-    if (!confirm(`Are you sure you want to end and remove "${title}"?`)) return;
+    const confirmed = await confirmAction({
+      title: 'Close Study Room?',
+      description: `Are you sure you want to end and remove "${title}"?`,
+      confirmText: 'Close Room',
+      variant: 'destructive'
+    });
+    if (!confirmed) return;
 
     try {
       peerStudyRoomSync.broadcastRoomDeletion(roomId);
       await peerStudyRoomSync.deleteRoom(roomId);
       
       try {
-        await fetch(`/api/study-rooms/${roomId}`, {
+        await authFetch(`/api/study-rooms/${roomId}`, {
           method: 'DELETE'
         });
       } catch (_) {}
@@ -547,6 +556,7 @@ export const AdminPeerStudyRoomsTab: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+      {ConfirmElement}
     </div>
   );
 };

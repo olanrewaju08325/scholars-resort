@@ -85,7 +85,8 @@ const Onboarding = () => {
     setLoading(true);
     
     try {
-      const res = await fetch(getApiUrl('/api/onboarding/complete'), {
+      const { authFetch } = await import('@/lib/apiAuth');
+      const res = await authFetch('/api/onboarding/complete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -115,7 +116,7 @@ const Onboarding = () => {
       }).eq('id', profile.id);
 
       toast.success('Onboarding completed successfully!');
-      window.location.href = '/dashboard';
+      navigate('/dashboard', { replace: true });
     } catch (err: any) {
       toast.error(err.message || 'Failed to complete onboarding');
       setLoading(false);

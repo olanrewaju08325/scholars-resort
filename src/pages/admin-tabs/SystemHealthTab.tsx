@@ -7,7 +7,6 @@ import {
 import { supabase } from '@/lib/supabase';
 import { Progress } from '@/components/ui/progress';
 import { RealtimeUsageQuotaMonitor } from '@/components/admin/RealtimeUsageQuotaMonitor';
-import { CbtResourceMonitorCard } from '@/components/admin/CbtResourceMonitorCard';
 import { CBTPerformanceAuditWidget } from '@/components/admin/CBTPerformanceAuditWidget';
 import { SystemUsageLimitService } from '@/services/systemUsageLimitService';
 import { Button } from '@/components/ui/button';
@@ -108,9 +107,6 @@ export const SystemHealthTab = () => {
       
       {/* Real-time Storage, DB, SMTP & AI Limits and Thresholds */}
       <RealtimeUsageQuotaMonitor />
-
-      {/* Real-time CBT Engine Telemetry (Memory, Network Latency, FPS, Render) */}
-      <CbtResourceMonitorCard currentModule="CBT Engine Practice & Live Exam Suite" />
 
       {/* Top Bar: Environment Info */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card border border-border p-4 rounded-xl text-card-foreground shadow-sm">

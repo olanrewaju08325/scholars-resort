@@ -224,7 +224,7 @@ export const findOfflinePackForSubject = (subjectIdOrName: string, packs?: Recor
     const pNameNorm = normalizeSubjectName(pack.subjectName || '').toLowerCase().trim();
     const pNameRaw = (pack.subjectName || '').toLowerCase().trim();
 
-    if (pNameNorm === queryNorm || pNameRaw === rawQuery || pNameNorm.includes(queryNorm) || queryNorm.includes(pNameNorm)) {
+    if (pNameNorm === queryNorm || pNameRaw === rawQuery) {
       return pack;
     }
   }
@@ -300,12 +300,12 @@ export const downloadSubjectPack = async (
   try {
     if (targetIds.length > 1) {
       data = await fetchAllRowsPaginated(
-        () => supabase.from('questions').select('*').in('subject_id', targetIds).order('id'),
+        () => supabase.from('questions').select('*').eq('is_active', true).in('subject_id', targetIds).order('id'),
         { onProgress }
       );
     } else if (targetIds.length === 1 && isUUID(targetIds[0])) {
       data = await fetchAllRowsPaginated(
-        () => supabase.from('questions').select('*').eq('subject_id', targetIds[0]).order('id'),
+        () => supabase.from('questions').select('*').eq('is_active', true).eq('subject_id', targetIds[0]).order('id'),
         { onProgress }
       );
     }
@@ -322,7 +322,7 @@ export const downloadSubjectPack = async (
         const altIds = altSubs.map(s => s.id).filter(isUUID);
         if (altIds.length > 0) {
           data = await fetchAllRowsPaginated(
-            () => supabase.from('questions').select('*').in('subject_id', altIds).order('id'),
+            () => supabase.from('questions').select('*').eq('is_active', true).in('subject_id', altIds).order('id'),
             { onProgress }
           );
         }
@@ -379,6 +379,7 @@ export const checkForSubjectUpdate = async (subjectId: string): Promise<{ hasUpd
       const res = await supabase
         .from('questions')
         .select('id', { count: 'exact', head: true })
+        .eq('is_active', true)
         .in('subject_id', targetIds);
       count = res.count;
     } else {
@@ -386,6 +387,7 @@ export const checkForSubjectUpdate = async (subjectId: string): Promise<{ hasUpd
       const res = await supabase
         .from('questions')
         .select('id', { count: 'exact', head: true })
+        .eq('is_active', true)
         .eq('subject_id', singleId);
       count = res.count;
     }

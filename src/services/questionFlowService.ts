@@ -1115,14 +1115,13 @@ export class QuestionFlowService {
     year?: number;
     limit?: number;
     topicName?: string;
-  }): Promise<CleanQuestion[]> {
+  }): Promise<NormalizedQuestion[]> {
     const res = await QuestionFlowService.fetchQuestionsForMode({
       mode: 'past_questions',
-      subjectId: params.subjectId,
-      subjectName: params.subjectName,
-      year: params.year,
+      subjectId: params.subjectId || params.subjectName,
+      examYear: params.year,
       count: params.limit || 40,
-      topicName: params.topicName
+      topicId: params.topicName
     });
     return res.questions || [];
   }

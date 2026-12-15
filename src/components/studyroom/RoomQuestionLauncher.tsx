@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { X, HelpCircle, Sparkles, Send, BookOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/lib/supabase';
+import { resolveSubjectIdsByNameOrAlias, normalizeSubjectName } from '@/utils/subjectUtils';
 
 interface RoomQuestionLauncherProps {
   isOpen: boolean;
@@ -10,6 +11,30 @@ interface RoomQuestionLauncherProps {
   onShareQuestion: (question: any) => void;
   roomSubject?: string;
 }
+
+const SAMPLE_QUESTIONS_BY_SUBJECT = [
+  {
+    id: 'q_sample_1',
+    subject_name: 'Physics',
+    question_text: 'A bullet of mass 50g moving with a velocity of 500 m/s strikes a wooden block. Calculate the kinetic energy.',
+    options: { a: '6250 Joules', b: '1250 Joules', c: '3125 Joules', d: '5000 Joules' },
+    correct_answer: 'a'
+  },
+  {
+    id: 'q_sample_2',
+    subject_name: 'Mathematics',
+    question_text: 'Find the derivative dy/dx of the curve y = 3x^3 - 5x^2 + 7x - 12 at x = 2.',
+    options: { a: '23', b: '19', c: '27', d: '15' },
+    correct_answer: 'a'
+  },
+  {
+    id: 'q_sample_3',
+    subject_name: 'Use of English',
+    question_text: 'Choose the option nearest in meaning: The minister presented a MODEST proposal.',
+    options: { a: 'Humble and reasonable', b: 'Extravagant', c: 'Aggressive', d: 'Complicated' },
+    correct_answer: 'a'
+  }
+];
 
 export const RoomQuestionLauncher: React.FC<RoomQuestionLauncherProps> = ({
   isOpen,
@@ -25,18 +50,26 @@ export const RoomQuestionLauncher: React.FC<RoomQuestionLauncherProps> = ({
 
     const fetchSampleQuestions = async () => {
       setLoading(true);
+      const canonicalRoomSubject = normalizeSubjectName(roomSubject || 'Physics');
       try {
-        const { data } = await supabase
-          .from('questions')
-          .select('id, question_text, option_a, option_b, option_c, option_d, correct_answer, subjects(name)')
-          .eq('is_active', true)
-          .limit(6);
+        const subjectIds = await resolveSubjectIdsByNameOrAlias(canonicalRoomSubject);
+        let data: any[] | null = null;
+
+        if (subjectIds.length > 0) {
+          const res = await supabase
+            .from('questions')
+            .select('id, question_text, option_a, option_b, option_c, option_d, correct_answer, subjects(name)')
+            .eq('is_active', true)
+            .in('subject_id', subjectIds)
+            .limit(8);
+          data = res.data;
+        }
 
         if (data && data.length > 0) {
           const formatted = data.map((q: any) => ({
             id: q.id,
             question_text: q.question_text,
-            subject_name: q.subjects?.name || roomSubject,
+            subject_name: q.subjects?.name || canonicalRoomSubject,
             options: {
               a: q.option_a,
               b: q.option_b,
@@ -47,38 +80,30 @@ export const RoomQuestionLauncher: React.FC<RoomQuestionLauncherProps> = ({
           }));
           setQuestions(formatted);
         } else {
-          // Fallback sample questions
-          setQuestions([
-            {
-              id: 'q_sample_1',
-              subject_name: 'Physics',
-              question_text: 'A bullet of mass 50g moving with a velocity of 500 m/s strikes a wooden block. Calculate the kinetic energy.',
-              options: { a: '6250 Joules', b: '1250 Joules', c: '3125 Joules', d: '5000 Joules' },
-              correct_answer: 'a'
-            },
-            {
-              id: 'q_sample_2',
-              subject_name: 'Mathematics',
-              question_text: 'Find the derivative dy/dx of the curve y = 3x^3 - 5x^2 + 7x - 12 at x = 2.',
-              options: { a: '23', b: '19', c: '27', d: '15' },
-              correct_answer: 'a'
-            },
-            {
-              id: 'q_sample_3',
-              subject_name: 'Use of English',
-              question_text: 'Choose the option nearest in meaning: The minister presented a MODEST proposal.',
-              options: { a: 'Humble and reasonable', b: 'Extravagant', c: 'Aggressive', d: 'Complicated' },
-              correct_answer: 'a'
-            }
-          ]);
+          const subjectFilteredSamples = SAMPLE_QUESTIONS_BY_SUBJECT.filter(
+            (s) => normalizeSubjectName(s.subject_name) === canonicalRoomSubject
+          );
+          setQuestions(
+            subjectFilteredSamples.length > 0
+              ? subjectFilteredSamples
+              : [
+                  {
+                    id: `q_fallback_${canonicalRoomSubject.toLowerCase().replace(/\s+/g, '_')}`,
+                    subject_name: canonicalRoomSubject,
+                    question_text: `Share a live ${canonicalRoomSubject} revision question to solve together on the whiteboard.`,
+                    options: { a: 'Option A', b: 'Option B', c: 'Option C', d: 'Option D' },
+                    correct_answer: 'a'
+                  }
+                ]
+          );
         }
       } catch (_) {
         setQuestions([
           {
             id: 'q_fallback',
-            subject_name: roomSubject,
-            question_text: 'Sample UTME Problem: Solve for x in the equation 2x^2 - 8x + 6 = 0.',
-            options: { a: 'x = 1 or x = 3', b: 'x = 2 or x = 4', c: 'x = 0 or x = 5', d: 'x = -1 or x = -3' },
+            subject_name: canonicalRoomSubject,
+            question_text: `Share a live ${canonicalRoomSubject} revision question to solve together on the whiteboard.`,
+            options: { a: 'Option A', b: 'Option B', c: 'Option C', d: 'Option D' },
             correct_answer: 'a'
           }
         ]);

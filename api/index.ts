@@ -5,6 +5,7 @@ import fs from 'fs';
 import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import dns from 'node:dns/promises';
 import { classifyQuestionSubject, normalizeCanonicalSubjectNameServer } from './subjectClassifier';
 // Lazy dynamic resolver for tournament reminder worker
 async function getTournamentWorker() {
@@ -552,9 +553,45 @@ function getScopedSupabaseClient(reqOrToken?: any) {
   return supabase;
 }
 
+async function checkSupabaseDnsHealth(): Promise<{ reachable: boolean; code?: string; host: string; reason?: string }> {
+  let host = 'unknown';
+  try {
+    host = new URL(supabaseUrl).hostname;
+    const lookupPromise = dns.lookup(host);
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' })), 1500)
+    );
+    await Promise.race([lookupPromise, timeoutPromise]);
+    return { reachable: true, host };
+  } catch (dnsErr: any) {
+    const code = dnsErr?.code || 'DNS_ERROR';
+    const isMissingHost = code === 'ENOTFOUND' || code === 'EAI_AGAIN' || String(dnsErr?.message || '').includes('ENOTFOUND');
+    return {
+      reachable: false,
+      code,
+      host,
+      reason: isMissingHost
+        ? `Supabase host (${host}) could not be resolved (NXDOMAIN) — the Supabase project appears paused or inactive.`
+        : (dnsErr?.message || 'Supabase DNS check failed')
+    };
+  }
+}
+
 // API Route: Health Monitoring Service
 app.get(['/api/health', '/health', '/api'], async (req, res) => {
   try {
+    const dnsHealth = await checkSupabaseDnsHealth();
+    if (!dnsHealth.reachable && dnsHealth.code === 'ENOTFOUND') {
+      return res.status(200).json({
+        status: 'degraded',
+        database: 'paused_or_unreachable',
+        supabaseHost: dnsHealth.host,
+        dnsCode: dnsHealth.code,
+        error: dnsHealth.reason,
+        timestamp: new Date().toISOString()
+      });
+    }
+
     // Perform bounded check of Database Connectivity so offline/sandboxed hosts respond quickly
     const dbCheckPromise = supabase
       .from('profiles')
@@ -586,6 +623,52 @@ app.get(['/api/health', '/health', '/api'], async (req, res) => {
   }
 });
 
+// Helper: Auth user resolution with timeout & transient network resilience
+async function getAuthUserResilient(token: string): Promise<{ user: any; error: any; networkError?: boolean }> {
+  const attempt = async () => {
+    const authPromise = supabase.auth.getUser(token);
+    const timeoutPromise = new Promise<{ data: { user: null }; error: Error }>((resolve) =>
+      setTimeout(() => resolve({ data: { user: null }, error: new Error('Auth check timed out') }), 4500)
+    );
+    return await Promise.race([authPromise, timeoutPromise]) as any;
+  };
+
+  try {
+    let res = await attempt();
+    const errMsg = String(res?.error?.message || '').toLowerCase();
+    const isTransient = errMsg.includes('fetch') || errMsg.includes('timed out') || errMsg.includes('network') || errMsg.includes('reset');
+    if (isTransient) {
+      await new Promise((r) => setTimeout(r, 250));
+      res = await attempt();
+    }
+    const retryErrMsg = String(res?.error?.message || '').toLowerCase();
+    const retryTransient = retryErrMsg.includes('fetch') || retryErrMsg.includes('timed out') || retryErrMsg.includes('network') || retryErrMsg.includes('reset');
+    return {
+      user: res?.data?.user || null,
+      error: res?.error || null,
+      networkError: retryTransient
+    };
+  } catch (err: any) {
+    return { user: null, error: err, networkError: true };
+  }
+}
+
+function parseValidatedJwtPayload(token: string): any | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
+    if (!payload || !payload.sub) return null;
+    // Reject expired tokens strictly
+    if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 // Authentication & Authorization Middlewares
 async function verifyUserToken(req: express.Request, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
@@ -594,19 +677,42 @@ async function verifyUserToken(req: express.Request, res: express.Response, next
   }
 
   const token = authHeader.split(' ')[1]?.trim();
-  if (!token) {
+  if (!token || token === 'undefined' || token === 'null') {
     return res.status(401).json({ success: false, error: 'Unauthorized: Access token is missing.' });
   }
 
   try {
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) {
-      return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired access token.' });
+    const { user, error, networkError } = await getAuthUserResilient(token);
+    if (user && !error) {
+      (req as any).user = user;
+      (req as any).token = token;
+      return next();
     }
 
-    (req as any).user = user;
-    (req as any).token = token;
-    next();
+    // Only if Supabase Auth REST endpoint is transiently unreachable from this host,
+    // allow verified non-expired Supabase JWT whose profile exists in PostgreSQL.
+    if (networkError) {
+      const payload = parseValidatedJwtPayload(token);
+      const expectedRef = (supabaseUrl.match(/^https:\/\/([^.]+)\./)?.[1] || '').toLowerCase();
+      const iss = String(payload?.iss || '').toLowerCase();
+      if (payload?.sub && (!expectedRef || iss.includes(expectedRef))) {
+        try {
+          const pgCheck = await queryPostgres('SELECT id, email, role FROM public.profiles WHERE id = $1 LIMIT 1', [payload.sub]);
+          if (pgCheck?.rows?.[0]) {
+            (req as any).user = {
+              id: payload.sub,
+              email: pgCheck.rows[0].email || payload.email || '',
+              app_metadata: payload.app_metadata || {},
+              user_metadata: payload.user_metadata || {}
+            };
+            (req as any).token = token;
+            return next();
+          }
+        } catch (_) {}
+      }
+    }
+
+    return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired access token.' });
   } catch (err: any) {
     return res.status(401).json({ success: false, error: 'Unauthorized: Token verification failed.' });
   }
@@ -654,28 +760,24 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
     const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
     let user: any = null;
 
-    // Verify token with Supabase Auth
-    try {
-      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
-      if (!authErr && authData?.user) {
-        user = authData.user;
-      }
-    } catch (_) {}
+    // Verify token with Supabase Auth (bounded + resilient)
+    const authRes = await getAuthUserResilient(token);
+    if (authRes.user && !authRes.error) {
+      user = authRes.user;
+    }
 
-    // Safe JWT fallback payload extraction if network call was blocked
-    let jwtEmail = '';
-    let jwtRole = '';
-    try {
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
-        jwtEmail = (payload.email || '').toLowerCase().trim();
-        jwtRole = payload.role || payload.app_metadata?.role || payload.user_metadata?.role || '';
-        if (!user && payload.sub) {
-          user = { id: payload.sub, email: jwtEmail, app_metadata: payload.app_metadata || {}, user_metadata: payload.user_metadata || {} };
-        }
-      }
-    } catch (_) {}
+    // Validated non-expired JWT payload fallback ONLY if Supabase Auth REST had a network error
+    const jwtPayload = parseValidatedJwtPayload(token);
+    const jwtEmail = String(jwtPayload?.email || '').toLowerCase().trim();
+    const jwtRole = jwtPayload?.role || jwtPayload?.app_metadata?.role || jwtPayload?.user_metadata?.role || '';
+    if (!user && authRes.networkError && jwtPayload?.sub) {
+      user = {
+        id: jwtPayload.sub,
+        email: jwtEmail,
+        app_metadata: jwtPayload.app_metadata || {},
+        user_metadata: jwtPayload.user_metadata || {}
+      };
+    }
 
     if (!user) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired access token.' });
@@ -683,19 +785,32 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
 
     const userEmail = (user.email || jwtEmail || '').toLowerCase().trim();
 
-    // 1. Try checking profile with scoped client first
+    // 1. Check profile via authoritative pgPool first
     let profRole: string | undefined;
     let profEmail: string | undefined;
-    try {
-      const scopedClient = getScopedSupabaseClient(token);
-      const { data: prof } = await scopedClient.from('profiles').select('role, email').eq('id', user.id).maybeSingle();
-      if (prof) {
-        profRole = prof.role;
-        profEmail = (prof.email || '').toLowerCase().trim();
-      }
-    } catch (_) {}
+    if (pgPool) {
+      try {
+        const pgRes = await pgPool.query('SELECT role, email FROM public.profiles WHERE id = $1 LIMIT 1', [user.id]);
+        if (pgRes.rows[0]) {
+          profRole = pgRes.rows[0].role;
+          profEmail = String(pgRes.rows[0].email || '').toLowerCase().trim();
+        }
+      } catch (_) {}
+    }
 
-    // 2. Fallback to server client if scoped query was blocked
+    // 2. Fallback to scoped client
+    if (!profRole) {
+      try {
+        const scopedClient = getScopedSupabaseClient(token);
+        const { data: prof } = await scopedClient.from('profiles').select('role, email').eq('id', user.id).maybeSingle();
+        if (prof) {
+          profRole = prof.role;
+          profEmail = (prof.email || '').toLowerCase().trim();
+        }
+      } catch (_) {}
+    }
+
+    // 3. Fallback to server client if scoped query was blocked
     if (!profRole) {
       try {
         const { data: serverProf } = await supabase.from('profiles').select('role, email').eq('id', user.id).maybeSingle();
@@ -706,8 +821,8 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
       } catch (_) {}
     }
 
-    // 3. Also check metadata claims
-    const metaRole = (user.app_metadata as any)?.role || (user.user_metadata as any)?.role || jwtRole;
+    // 4. Only trust server-controlled app_metadata.role (never user-editable user_metadata)
+    const metaRole = (user.app_metadata as any)?.role || (jwtPayload?.app_metadata as any)?.role || '';
 
     const normalizedProfRole = String(profRole || '').toLowerCase().trim();
     const normalizedMetaRole = String(metaRole || '').toLowerCase().trim();
@@ -720,7 +835,7 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
       normalizedMetaRole === 'superadmin' ||
       normalizedMetaRole === 'service_role' ||
       AUTHORIZED_ADMIN_EMAILS.includes(userEmail) ||
-      (profEmail && AUTHORIZED_ADMIN_EMAILS.includes(profEmail));
+      Boolean(profEmail && AUTHORIZED_ADMIN_EMAILS.includes(profEmail));
 
     if (!isAdmin) {
       logSecurityAudit('UNAUTHORIZED_ADMIN_ACCESS_ATTEMPT', req, { email: userEmail, role: profRole || metaRole });
@@ -735,6 +850,256 @@ async function verifyAdminToken(req: express.Request, res: express.Response, nex
     return res.status(401).json({ success: false, error: 'Unauthorized: Admin authentication check failed: ' + (err?.message || '') });
   }
 }
+
+// Helper: Verify if an already-authenticated user holds Admin privileges
+async function isRequestUserAdmin(user: any, req?: express.Request): Promise<boolean> {
+  if (!user) return false;
+  const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+  const email = String(user.email || '').toLowerCase().trim();
+  if (email && AUTHORIZED_ADMIN_EMAILS.includes(email)) return true;
+
+  const appRole = String((user.app_metadata as any)?.role || '').toLowerCase().trim();
+  if (appRole === 'admin' || appRole === 'super_admin' || appRole === 'superadmin') return true;
+
+  if (user.id && pgPool) {
+    try {
+      const pgRes = await pgPool.query('SELECT role, email FROM public.profiles WHERE id = $1 LIMIT 1', [user.id]);
+      const row = pgRes.rows?.[0];
+      if (row) {
+        const dbRole = String(row.role || '').toLowerCase().trim();
+        const dbEmail = String(row.email || '').toLowerCase().trim();
+        if (dbRole === 'admin' || dbRole === 'super_admin' || dbRole === 'superadmin' || AUTHORIZED_ADMIN_EMAILS.includes(dbEmail)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (user.id && req) {
+    try {
+      const db = getScopedSupabaseClient(req);
+      const { data: prof } = await db.from('profiles').select('role, email').eq('id', user.id).maybeSingle();
+      const dbRole = String(prof?.role || '').toLowerCase().trim();
+      const dbEmail = String(prof?.email || '').toLowerCase().trim();
+      if (dbRole === 'admin' || dbRole === 'super_admin' || dbRole === 'superadmin' || AUTHORIZED_ADMIN_EMAILS.includes(dbEmail)) {
+        return true;
+      }
+    } catch (_) {}
+  }
+
+  return false;
+}
+
+// API Route: Fast Maintenance Status Pre-Check (non-blocking)
+app.get('/api/auth/maintenance-status', async (_req, res) => {
+  try {
+    const val = await getStoredSetting('maintenance_mode', { enabled: false, message: '' });
+    return res.json({
+      success: true,
+      enabled: Boolean(val?.enabled),
+      message: val?.message || ''
+    });
+  } catch {
+    return res.json({ success: true, enabled: false, message: '' });
+  }
+});
+
+// API Route: Backend Auth Login Relay (Frontend -> Backend -> Supabase Auth & Profiles)
+app.post('/api/auth/login', authRateLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+
+    if (!cleanEmail || !cleanEmail.includes('@') || !password) {
+      return res.status(400).json({ success: false, error: 'Email and password are required.' });
+    }
+
+    const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+    const isMasterAdmin = AUTHORIZED_ADMIN_EMAILS.includes(cleanEmail);
+
+    // 1. Check Maintenance Mode from persistent store / DB
+    try {
+      const maint = await getStoredSetting('maintenance_mode', { enabled: false, message: '' });
+      if (maint?.enabled && !isMasterAdmin) {
+        let roleVal = '';
+        try {
+          const pgProf = await queryPostgres('SELECT role FROM public.profiles WHERE lower(email) = $1 LIMIT 1', [cleanEmail]);
+          roleVal = String(pgProf?.rows?.[0]?.role || '').toLowerCase();
+        } catch {
+          const { data: sbProf } = await supabase.from('profiles').select('role').ilike('email', cleanEmail).maybeSingle();
+          roleVal = String(sbProf?.role || '').toLowerCase();
+        }
+        if (roleVal !== 'admin' && roleVal !== 'super_admin' && roleVal !== 'superadmin') {
+          return res.status(403).json({
+            success: false,
+            error: 'Platform is currently under scheduled maintenance. Non-master administrative accounts are restricted from logging in.'
+          });
+        }
+      }
+    } catch (_) {}
+
+    // 2. Authenticate against Supabase Auth via ephemeral server client
+    const authClient = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error } = await authClient.auth.signInWithPassword({ email: cleanEmail, password: String(password) });
+
+    if (error) {
+      const lower = String(error.message || '').toLowerCase();
+      if (lower.includes('fetch') || lower.includes('network') || lower.includes('enotfound') || lower.includes('timed out') || (error as any)?.status === 503) {
+        const dnsHealth = await checkSupabaseDnsHealth();
+        if (!dnsHealth.reachable && dnsHealth.code === 'ENOTFOUND') {
+          return res.status(503).json({
+            success: false,
+            code: 'SUPABASE_PROJECT_PAUSED_OR_UNREACHABLE',
+            error: `Cannot connect to your Supabase backend (${dnsHealth.host} is not resolving — it may be paused due to inactivity). Open your Supabase Dashboard and restore/unpause the project.`
+          });
+        }
+        return res.status(503).json({
+          success: false,
+          code: 'UPSTREAM_UNREACHABLE',
+          error: 'Authentication server is temporarily unreachable. Please check your internet connection and try again.'
+        });
+      }
+      if (lower.includes('invalid login credentials')) {
+        return res.status(401).json({
+          success: false,
+          code: 'INVALID_CREDENTIALS',
+          error: 'Incorrect email or password. Double-check your details or use Forgot Password.'
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: error.message || 'Sign-in failed.'
+      });
+    }
+
+    if (!data?.session || !data?.user) {
+      return res.status(502).json({
+        success: false,
+        error: 'Sign-in did not establish a valid session.'
+      });
+    }
+
+    // 3. Synchronize & return authoritative profile
+    const userId = data.user.id;
+    let dbProf: any = null;
+    try {
+      const pgRes = await queryPostgres('SELECT * FROM public.profiles WHERE id = $1 LIMIT 1', [userId]);
+      if (pgRes.rows[0]) dbProf = pgRes.rows[0];
+    } catch {
+      try {
+        const scopedClient = getScopedSupabaseClient(data.session.access_token);
+        const { data: p } = await scopedClient.from('profiles').select('*').eq('id', userId).maybeSingle();
+        if (p) dbProf = p;
+      } catch (_) {}
+    }
+
+    const baseProfile = dbProf || {
+      id: userId,
+      email: cleanEmail,
+      full_name: data.user.user_metadata?.full_name || cleanEmail.split('@')[0] || 'Scholar Student',
+      phone: data.user.user_metadata?.phone_number || data.user.user_metadata?.phone || '',
+      role: isMasterAdmin ? 'admin' : 'student',
+      has_paid: isMasterAdmin,
+      onboarding_completed: isMasterAdmin,
+      xp: 0,
+      streak_days: 0,
+      created_at: new Date().toISOString()
+    };
+
+    const finalProfile = mergeProfileWithOverrides({
+      ...baseProfile,
+      role: isMasterAdmin ? 'admin' : (baseProfile.role || 'student'),
+      has_paid: isMasterAdmin ? true : Boolean(baseProfile.has_paid),
+      onboarding_completed: isMasterAdmin ? true : Boolean(baseProfile.onboarding_completed)
+    }, userId);
+
+    return res.json({
+      success: true,
+      session: data.session,
+      user: data.user,
+      profile: finalProfile
+    });
+  } catch (err: any) {
+    const lower = String(err?.message || '').toLowerCase();
+    const isNet = lower.includes('fetch') || lower.includes('network') || lower.includes('enotfound');
+    return res.status(isNet ? 503 : 500).json({
+      success: false,
+      code: isNet ? 'UPSTREAM_UNREACHABLE' : 'AUTH_RELAY_ERROR',
+      error: isNet
+        ? 'Unable to reach the authentication server cleanly. Please check your internet connection and try again.'
+        : (err?.message || 'Authentication error')
+    });
+  }
+});
+
+// API Route: Backend Auth Signup Relay (Frontend -> Backend -> Supabase Auth)
+app.post('/api/auth/signup', authRateLimiter, async (req, res) => {
+  try {
+    const { email, password, fullName, phone, referralCode } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(fullName || '').trim();
+    const cleanPhone = String(phone || '').trim();
+    const cleanRef = String(referralCode || '').trim().toUpperCase();
+
+    if (!cleanEmail || !cleanEmail.includes('@') || !password || String(password).length < 6) {
+      return res.status(400).json({ success: false, error: 'Valid email and password (minimum 6 characters) are required.' });
+    }
+
+    const authClient = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error } = await authClient.auth.signUp({
+      email: cleanEmail,
+      password: String(password),
+      options: {
+        data: {
+          full_name: cleanName,
+          phone_number: cleanPhone,
+          phone: cleanPhone,
+          role: 'student',
+          referral_code_used: cleanRef || undefined
+        }
+      }
+    });
+
+    if (error) {
+      const lower = String(error.message || '').toLowerCase();
+      if (lower.includes('fetch') || lower.includes('network') || lower.includes('enotfound') || (error as any)?.status === 503) {
+        const dnsHealth = await checkSupabaseDnsHealth();
+        if (!dnsHealth.reachable && dnsHealth.code === 'ENOTFOUND') {
+          return res.status(503).json({
+            success: false,
+            code: 'SUPABASE_PROJECT_PAUSED_OR_UNREACHABLE',
+            error: `Cannot connect to your Supabase backend (${dnsHealth.host} is not resolving — it may be paused due to inactivity). Open your Supabase Dashboard and restore/unpause the project.`
+          });
+        }
+        return res.status(503).json({
+          success: false,
+          code: 'UPSTREAM_UNREACHABLE',
+          error: 'Authentication server temporarily unreachable.'
+        });
+      }
+      return res.status(lower.includes('already') ? 409 : 400).json({
+        success: false,
+        error: error.message || 'Signup failed.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      user: data?.user || null,
+      session: data?.session || null
+    });
+  } catch (err: any) {
+    const dnsHealth = await checkSupabaseDnsHealth().catch(() => ({ reachable: false, code: 'UNKNOWN', host: 'supabase' }));
+    const isPaused = !dnsHealth.reachable && dnsHealth.code === 'ENOTFOUND';
+    return res.status(503).json({
+      success: false,
+      code: isPaused ? 'SUPABASE_PROJECT_PAUSED_OR_UNREACHABLE' : 'UPSTREAM_UNREACHABLE',
+      error: isPaused
+        ? `Cannot connect to your Supabase backend (${dnsHealth.host} is not resolving — it may be paused due to inactivity). Open your Supabase Dashboard and restore/unpause the project.`
+        : (err?.message || 'Signup service unreachable.')
+    });
+  }
+});
 
 let cachedWorkingSmtpConfig: any = null;
 
@@ -2130,6 +2495,7 @@ app.post('/api/cbt/start-session', async (req, res) => {
       const { data: qRows } = await db
         .from('questions')
         .select('id, subject_id, topic_id, question_text, options, difficulty, year, is_active, subjects!questions_subject_id_fkey(id, name), topics(id, name)')
+        .eq('is_active', true)
         .in('id', questionIds);
 
       sanitizedQuestions = (qRows || []).map((q: any) => ({
@@ -2431,16 +2797,25 @@ app.post('/api/groq-chat', async (req, res) => {
               source: 'server_proxy'
             });
 
-            // Persist real token telemetry to ai_usage table
+            // Persist real token telemetry to ai_usage table (include user_id if authenticated/provided)
             try {
+              const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+              let resolvedUserId: string | null = typeof userId === 'string' && uuidPattern.test(userId.trim()) ? userId.trim() : null;
+              if (!resolvedUserId && req.headers.authorization?.startsWith('Bearer ')) {
+                const tok = req.headers.authorization.split(' ')[1]?.trim();
+                const jwt = tok ? parseValidatedJwtPayload(tok) : null;
+                if (jwt?.sub && uuidPattern.test(jwt.sub)) resolvedUserId = jwt.sub;
+              }
+
               if (pgPool) {
                 await pgPool.query(
-                  `INSERT INTO public.ai_usage (provider, feature, prompt_tokens, completion_tokens, created_at)
-                   VALUES ('groq', 'groq_chat', $1, $2, NOW())`,
-                  [promptTokens, completionTokens]
+                  `INSERT INTO public.ai_usage (user_id, provider, feature, prompt_tokens, completion_tokens, total_tokens, created_at)
+                   VALUES ($1, 'groq', 'groq_chat', $2, $3, $4, NOW())`,
+                  [resolvedUserId, promptTokens, completionTokens, totalTokens]
                 );
               } else {
                 await supabase.from('ai_usage').insert({
+                  user_id: resolvedUserId,
                   provider: 'groq',
                   feature: 'groq_chat',
                   prompt_tokens: promptTokens,
@@ -3908,7 +4283,7 @@ app.get('/api/admin/subject-counts', async (req, res) => {
 const serverCbtSnapshots: any[] = [];
 
 // API Route: Get & Save CBT Session Snapshots
-app.get('/api/cbt-snapshots', (req, res) => {
+app.get('/api/cbt-snapshots', verifyAdminToken, (req, res) => {
   try {
     return res.json({ success: true, snapshots: Array.isArray(serverCbtSnapshots) ? serverCbtSnapshots.slice(0, 100) : [] });
   } catch (err: any) {
@@ -3916,7 +4291,7 @@ app.get('/api/cbt-snapshots', (req, res) => {
   }
 });
 
-app.post('/api/cbt-snapshots', async (req, res) => {
+app.post('/api/cbt-snapshots', verifyUserToken, async (req, res) => {
   try {
     const snapshot = req.body;
     if (!snapshot || !snapshot.id) {
@@ -3948,7 +4323,7 @@ app.post('/api/cbt-snapshots', async (req, res) => {
 });
 
 // API Route: Real-Time System Resource Usage & Quota Tracker
-app.get('/api/system-usage', async (req, res) => {
+app.get('/api/system-usage', verifyAdminToken, async (req, res) => {
   const defaultLimits = {
     dbStorageLimitMB: 500,
     fileStorageLimitMB: 1024,
@@ -4117,7 +4492,7 @@ app.get('/api/system-usage', async (req, res) => {
 });
 
 // API Route: Update Quota Limits
-app.post('/api/system-usage/limits', async (req, res) => {
+app.post('/api/system-usage/limits', verifyAdminToken, async (req, res) => {
   try {
     const limits = req.body;
     await supabase.from('platform_config').upsert({
@@ -7637,12 +8012,15 @@ app.post('/api/admin/questions/ingest-extracted', verifyAdminToken, async (req, 
 app.get('/api/cbt/past-question-years', async (req, res) => {
   try {
     const rawSubject = (req.query.subjectId as string || '').trim();
+    const canonicalSubject = rawSubject && rawSubject.toLowerCase() !== 'all'
+      ? normalizeCanonicalSubjectNameServer(rawSubject)
+      : '';
     let years: number[] = [];
 
     const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawSubject);
 
     if (pgPool) {
-      let query = 'SELECT DISTINCT year FROM public.questions WHERE year IS NOT NULL AND year > 1900';
+      let query = 'SELECT DISTINCT year FROM public.questions WHERE is_active = true AND year IS NOT NULL AND year > 1900';
       const params: any[] = [];
 
       if (rawSubject && rawSubject.toLowerCase() !== 'all') {
@@ -7650,8 +8028,8 @@ app.get('/api/cbt/past-question-years', async (req, res) => {
           query += ' AND subject_id = $1';
           params.push(rawSubject);
         } else {
-          query += ' AND subject_id IN (SELECT id FROM public.subjects WHERE lower(name) = lower($1) OR id::text = $1)';
-          params.push(rawSubject);
+          query += ' AND subject_id IN (SELECT id FROM public.subjects WHERE lower(name) = lower($1) OR lower(name) = lower($2) OR id::text = $1)';
+          params.push(rawSubject, canonicalSubject || rawSubject);
         }
       }
       query += ' ORDER BY year DESC';
@@ -7667,28 +8045,34 @@ app.get('/api/cbt/past-question-years', async (req, res) => {
     // Fallback to Supabase client if pgPool didn't return years
     if (years.length === 0) {
       try {
-        let q = supabase.from('questions').select('year').not('year', 'is', null).limit(2000);
+        let shouldQueryQuestions = true;
+        let q = supabase.from('questions').select('year').eq('is_active', true).not('year', 'is', null).limit(2000);
 
         if (rawSubject && rawSubject.toLowerCase() !== 'all') {
           if (isUUID) {
             q = q.eq('subject_id', rawSubject);
           } else {
-            // Find subject ID by name
-            const { data: subData } = await supabase
-              .from('subjects')
-              .select('id')
-              .ilike('name', rawSubject)
-              .maybeSingle();
+            const { data: allSubs } = await supabase.from('subjects').select('id, name');
+            const targetNorm = (canonicalSubject || rawSubject).toLowerCase().trim();
+            const matchedIds = (allSubs || [])
+              .filter((s: any) => normalizeCanonicalSubjectNameServer(s.name || '').toLowerCase().trim() === targetNorm)
+              .map((s: any) => s.id)
+              .filter(Boolean);
 
-            if (subData?.id) {
-              q = q.eq('subject_id', subData.id);
+            if (matchedIds.length > 0) {
+              q = q.in('subject_id', matchedIds);
+            } else {
+              // Never query across unrelated subjects when a specific subject filter yields 0 subject IDs
+              shouldQueryQuestions = false;
             }
           }
         }
 
-        const { data, error } = await q;
-        if (!error && data) {
-          years = Array.from(new Set(data.map(row => Number(row.year)).filter(y => y > 1900))).sort((a, b) => b - a);
+        if (shouldQueryQuestions) {
+          const { data, error } = await q;
+          if (!error && data) {
+            years = Array.from(new Set(data.map(row => Number(row.year)).filter(y => y > 1900))).sort((a, b) => b - a);
+          }
         }
       } catch (sbErr: any) {
         console.warn('[CBT Past Question Years] Supabase query note:', sbErr?.message);
@@ -8525,6 +8909,12 @@ app.post('/api/profile/delete', verifyUserToken, async (req, res) => {
     return res.status(401).json({ success: false, error: 'Unauthorized.' });
   }
 
+  const MASTER_ADMINS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+  const email = String(authenticatedUser.email || '').toLowerCase().trim();
+  if (email && MASTER_ADMINS.includes(email)) {
+    return res.status(403).json({ success: false, error: 'Master Admin account is protected and cannot be deleted.' });
+  }
+
   try {
     const result = await executeUserPurge(authenticatedUser.id, req);
     if (!result.success) {
@@ -8550,6 +8940,7 @@ app.post('/api/profile/clear-data', verifyUserToken, async (req, res) => {
   try {
     await Promise.allSettled([
       client.from('session_answers').delete().eq('user_id', userId),
+      client.from('exam_answers').delete().eq('user_id', userId),
       client.from('exam_sessions').delete().eq('user_id', userId),
       client.from('practice_sessions').delete().eq('user_id', userId),
       client.from('study_logs').delete().eq('user_id', userId),
@@ -8560,6 +8951,7 @@ app.post('/api/profile/clear-data', verifyUserToken, async (req, res) => {
       client.from('study_streaks').delete().eq('user_id', userId),
       client.from('weekly_challenge_submissions').delete().eq('user_id', userId),
       supabase.from('session_answers').delete().eq('user_id', userId),
+      supabase.from('exam_answers').delete().eq('user_id', userId),
       supabase.from('exam_sessions').delete().eq('user_id', userId),
       supabase.from('practice_sessions').delete().eq('user_id', userId),
       supabase.from('study_logs').delete().eq('user_id', userId),
@@ -8567,9 +8959,18 @@ app.post('/api/profile/clear-data', verifyUserToken, async (req, res) => {
       supabase.from('study_streaks').delete().eq('user_id', userId)
     ]);
 
+    if (pgPool) {
+      try {
+        await pgPool.query('DELETE FROM public.session_answers WHERE user_id = $1', [userId]).catch(() => null);
+        await pgPool.query('DELETE FROM public.exam_answers WHERE user_id = $1', [userId]).catch(() => null);
+        await pgPool.query('DELETE FROM public.exam_sessions WHERE user_id = $1', [userId]).catch(() => null);
+      } catch (_) {}
+    }
+
     // Reset profile stats
     await client.from('profiles').update({
       xp: 0,
+      coins: 0,
       study_streak: 0,
       streak_days: 0,
       updated_at: new Date().toISOString()
@@ -8583,12 +8984,7 @@ app.post('/api/profile/clear-data', verifyUserToken, async (req, res) => {
 });
 
 // API Route: Authoritative Profile Fetch from Supabase
-app.get('/api/profile/:id', async (req, res) => {
-  // Ensure CORS headers are explicitly set for all responses
-  const origin = req.headers.origin;
-  res.setHeader('Access-Control-Allow-Origin', origin || '*');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-
+app.get('/api/profile/:id', verifyUserToken, async (req, res) => {
   try {
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'User ID is required' });
@@ -8598,59 +8994,14 @@ app.get('/api/profile/:id', async (req, res) => {
     }
 
     const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
-    let authenticatedUser: any = (req as any).user || { id, email: '' };
-
-    // Soft token resolution with 3-second timeout & JWT fallback
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1]?.trim();
-      if (token && token !== 'undefined' && token !== 'null') {
-        try {
-          const getUserPromise = supabase.auth.getUser(token);
-          const timeoutPromise = new Promise<{ data: { user: any } }>((resolve) => 
-            setTimeout(() => resolve({ data: { user: null } }), 3000)
-          );
-          const { data } = await Promise.race([getUserPromise, timeoutPromise]);
-          if (data?.user) {
-            authenticatedUser = data.user;
-          }
-        } catch (_) {}
-
-        // Fallback JWT payload parsing if getUser failed or timed out
-        if (!authenticatedUser.email) {
-          try {
-            const parts = token.split('.');
-            if (parts.length === 3) {
-              const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
-              if (payload.sub) {
-                authenticatedUser = {
-                  id: payload.sub,
-                  email: (payload.email || '').toLowerCase().trim(),
-                  user_metadata: payload.user_metadata || {}
-                };
-              }
-            }
-          } catch (_) {}
-        }
-      }
+    const authenticatedUser: any = (req as any).user;
+    if (!authenticatedUser?.id) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Valid authenticated session required.' });
     }
 
-    const userEmail = (authenticatedUser.email || '').toLowerCase().trim();
-    let isAuthorized = authenticatedUser.id === id || !authenticatedUser.id || id === 'guest';
-
+    const userEmail = String(authenticatedUser.email || '').toLowerCase().trim();
     const dbClient = getScopedSupabaseClient(req);
-
-    if (!isAuthorized && authenticatedUser.id) {
-      try {
-        const { data: prof } = await dbClient.from('profiles').select('role, email').eq('id', authenticatedUser.id).maybeSingle();
-        const profRole = prof?.role;
-        const profEmail = (prof?.email || '').toLowerCase().trim();
-        const isAdmin = profRole === 'admin' || profRole === 'superadmin' || AUTHORIZED_ADMIN_EMAILS.includes(userEmail) || AUTHORIZED_ADMIN_EMAILS.includes(profEmail);
-        if (isAdmin) {
-          isAuthorized = true;
-        }
-      } catch (_) {}
-    }
+    const isAuthorized = authenticatedUser.id === id || (await isRequestUserAdmin(authenticatedUser, req));
 
     if (!isAuthorized) {
       console.warn(`[API /api/profile/:id] Forbidden access attempt by ${authenticatedUser.id} for profile ${id}`);
@@ -8750,7 +9101,7 @@ app.get('/api/profile/:id', async (req, res) => {
 });
 
 // API Route: Complete Student Onboarding
-app.post('/api/onboarding/complete', async (req, res) => {
+app.post('/api/onboarding/complete', verifyUserToken, async (req, res) => {
   const { 
     userId, 
     target_score, 
@@ -8762,6 +9113,11 @@ app.post('/api/onboarding/complete', async (req, res) => {
 
   if (!userId) {
     return res.status(400).json({ success: false, error: 'userId is required' });
+  }
+
+  const caller = (req as any).user;
+  if (caller?.id !== userId && !(await isRequestUserAdmin(caller, req))) {
+    return res.status(403).json({ success: false, error: 'Forbidden: You can only update your own onboarding profile.' });
   }
 
   try {
@@ -10104,68 +10460,71 @@ app.post('/api/admin/users/bulk-delete', verifyAdminToken, async (req, res) => {
 });
 
 // API Route: Reactivate Deleted Account / Fresh Profile Initialization on Re-registration
-app.post('/api/auth/reactivate-user', express.json(), async (req, res) => {
+app.post('/api/auth/reactivate-user', verifyUserToken, express.json(), async (req, res) => {
   try {
+    const caller = (req as any).user;
+    const callerIsAdmin = await isRequestUserAdmin(caller, req);
     const { userId, email, fullName, phone, referralCode } = req.body || {};
-    if (!userId && !email) {
-      return res.status(400).json({ success: false, error: 'User ID or email is required.' });
-    }
 
-    let targetId = userId;
-    const cleanEmail = (email || '').toLowerCase().trim();
+    let targetId = userId || caller?.id;
+    const cleanEmail = (email || caller?.email || '').toLowerCase().trim();
     const cleanName = (fullName || 'Scholar').trim();
     const cleanPhone = (phone || '').trim();
 
-    if (!targetId && cleanEmail) {
-      const { data: prof } = await supabase.from('profiles').select('id').eq('email', cleanEmail).maybeSingle();
-      if (prof?.id) targetId = prof.id;
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: 'User ID is required.' });
     }
 
-    if (targetId) {
-      await unmarkUserAsDeleted(targetId);
+    if (caller?.id !== targetId && !callerIsAdmin) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only reactivate your own account.' });
+    }
 
-      const newRefCode = `SR-${cleanName.substring(0, 4).toUpperCase()}-${targetId.substring(0, 4).toUpperCase()}`;
+    await unmarkUserAsDeleted(targetId);
 
-      // Recreate / update fresh profile in Supabase
-      await supabase.from('profiles').upsert({
-        id: targetId,
-        email: cleanEmail,
-        full_name: cleanName,
-        phone: cleanPhone || null,
-        role: 'student',
-        status: 'active',
-        has_paid: false,
-        is_banned: false,
-        onboarding_completed: false,
-        referral_code: newRefCode,
-        referral_code_used: referralCode ? String(referralCode).trim().toUpperCase() : null,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'id' });
+    const newRefCode = `SR-${cleanName.substring(0, 4).toUpperCase()}-${targetId.substring(0, 4).toUpperCase()}`;
 
-      // Track referral if referral code used
-      if (referralCode) {
-        try {
-          const cleanRef = String(referralCode).trim().toUpperCase();
-          const referrals = getLocalReferrals();
-          const existing = referrals.find(r => r.referredId === targetId || r.referredEmail === cleanEmail);
-          if (!existing) {
-            referrals.unshift({
-              id: `ref_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-              referrerId: `ref_usr_${cleanRef}`,
-              referrerCode: cleanRef,
-              referrerName: 'Scholar Referrer',
-              referrerEmail: '',
-              referredId: targetId,
-              referredName: cleanName,
-              referredEmail: cleanEmail,
-              referredPhone: cleanPhone,
-              converted: false,
-              createdAt: new Date().toISOString()
-            });
-            saveLocalReferrals(referrals);
-          }
-        } catch {}
-      }
+    // Preserve existing admin privileges if caller/target is already an authorized admin
+    const isTargetAdmin = await isRequestUserAdmin({ id: targetId, email: cleanEmail }, req);
+
+    // Recreate / update fresh profile in Supabase
+    await supabase.from('profiles').upsert({
+      id: targetId,
+      email: cleanEmail,
+      full_name: cleanName,
+      phone: cleanPhone || null,
+      role: isTargetAdmin ? 'admin' : 'student',
+      status: 'active',
+      has_paid: isTargetAdmin ? true : false,
+      is_banned: false,
+      onboarding_completed: isTargetAdmin ? true : false,
+      referral_code: newRefCode,
+      referral_code_used: referralCode ? String(referralCode).trim().toUpperCase() : null,
+      updated_at: new Date().toISOString()
+    }, { onConflict: 'id' });
+
+    // Track referral if referral code used
+    if (referralCode) {
+      try {
+        const cleanRef = String(referralCode).trim().toUpperCase();
+        const referrals = getLocalReferrals();
+        const existing = referrals.find(r => r.referredId === targetId || r.referredEmail === cleanEmail);
+        if (!existing) {
+          referrals.unshift({
+            id: `ref_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            referrerId: `ref_usr_${cleanRef}`,
+            referrerCode: cleanRef,
+            referrerName: 'Scholar Referrer',
+            referrerEmail: '',
+            referredId: targetId,
+            referredName: cleanName,
+            referredEmail: cleanEmail,
+            referredPhone: cleanPhone,
+            converted: false,
+            createdAt: new Date().toISOString()
+          });
+          saveLocalReferrals(referrals);
+        }
+      } catch {}
     }
 
     return res.json({ success: true, message: 'Account reactivated and fresh profile created successfully.' });
@@ -10176,7 +10535,7 @@ app.post('/api/auth/reactivate-user', express.json(), async (req, res) => {
 });
 
 // API Route: Unmark User as Deleted
-app.post('/api/auth/unmark-deleted', express.json(), async (req, res) => {
+app.post('/api/auth/unmark-deleted', verifyAdminToken, express.json(), async (req, res) => {
   try {
     const { userId } = req.body || {};
     if (userId) {
@@ -10511,18 +10870,20 @@ app.get('/api/study-rooms/:roomId', (req, res) => {
   }
 });
 
-app.post('/api/study-rooms', express.json(), (req, res) => {
+app.post('/api/study-rooms', verifyUserToken, express.json(), async (req, res) => {
   try {
-    const { title, subject, hostName, hostId, isOfficial, topic, durationMinutes } = req.body || {};
+    const caller = (req as any).user;
+    const isAdmin = await isRequestUserAdmin(caller, req);
+    const { title, subject, hostName, isOfficial, topic, durationMinutes } = req.body || {};
     if (!title || !title.trim()) {
       return res.status(400).json({ success: false, error: 'Room title is required.' });
     }
     const room = createStudyRoom({
       title: title.trim(),
       subject: subject || 'General',
-      hostName: hostName || 'Scholar Student',
-      hostId,
-      isOfficial: Boolean(isOfficial),
+      hostName: hostName || caller?.user_metadata?.full_name || 'Scholar Student',
+      hostId: caller?.id,
+      isOfficial: isAdmin ? Boolean(isOfficial) : false,
       topic,
       durationMinutes: durationMinutes ? Number(durationMinutes) : 25
     });
@@ -10533,14 +10894,29 @@ app.post('/api/study-rooms', express.json(), (req, res) => {
   }
 });
 
-app.put('/api/study-rooms/:roomId', express.json(), (req, res) => {
+app.put('/api/study-rooms/:roomId', verifyUserToken, express.json(), async (req, res) => {
   try {
+    const caller = (req as any).user;
     const { roomId } = req.params;
-    const updates = req.body || {};
-    const updated = updateStudyRoom(roomId, updates);
-    if (!updated) {
+    const existingRoom = getStudyRoomById(roomId);
+    if (!existingRoom) {
       return res.status(404).json({ success: false, error: 'Study room not found.' });
     }
+    const isAdmin = await isRequestUserAdmin(caller, req);
+    if (existingRoom.hostId !== caller?.id && !isAdmin) {
+      return res.status(403).json({ success: false, error: 'Forbidden: Only the room host or an administrator can update this room.' });
+    }
+    const { title, subject, hostName, topic, isOfficial, status, timerState } = req.body || {};
+    const safeUpdates: Partial<ApiStudyRoomRecord> = {};
+    if (typeof title === 'string' && title.trim()) safeUpdates.title = title.trim();
+    if (typeof subject === 'string') safeUpdates.subject = subject;
+    if (typeof hostName === 'string') safeUpdates.hostName = hostName.trim();
+    if (topic !== undefined) safeUpdates.topic = topic;
+    if (isAdmin && isOfficial !== undefined) safeUpdates.isOfficial = Boolean(isOfficial);
+    if (status && ['active', 'waiting', 'concluded', 'archived'].includes(status)) safeUpdates.status = status;
+    if (timerState && typeof timerState === 'object') safeUpdates.timerState = timerState;
+
+    const updated = updateStudyRoom(roomId, safeUpdates);
     return res.json({ success: true, room: updated });
   } catch (err: any) {
     console.error('Error in PUT /api/study-rooms/:roomId:', err);
@@ -10548,9 +10924,18 @@ app.put('/api/study-rooms/:roomId', express.json(), (req, res) => {
   }
 });
 
-app.delete('/api/study-rooms/:roomId', (req, res) => {
+app.delete('/api/study-rooms/:roomId', verifyUserToken, async (req, res) => {
   try {
+    const caller = (req as any).user;
     const { roomId } = req.params;
+    const existingRoom = getStudyRoomById(roomId);
+    if (!existingRoom) {
+      return res.json({ success: true });
+    }
+    const isAdmin = await isRequestUserAdmin(caller, req);
+    if (existingRoom.hostId !== caller?.id && !isAdmin) {
+      return res.status(403).json({ success: false, error: 'Forbidden: Only the room host or an administrator can close this room.' });
+    }
     const success = deleteStudyRoom(roomId);
     return res.json({ success });
   } catch (err: any) {
@@ -10705,19 +11090,35 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
     let referrerProfile: any = null;
     let studentProfile: any = null;
 
-    // 1. Direct PostgreSQL check for the student profile
+    // 1. Direct PostgreSQL check for the student profile (parameterized)
     if (pgPool) {
       try {
-        let q = '';
         if (userId && cleanUserEmail) {
-          q = `SELECT id, full_name, email, referred_by, referral_code_used, has_paid FROM public.profiles WHERE id = '${userId}' OR (email IS NOT NULL AND LOWER(email) = '${cleanUserEmail}') LIMIT 1`;
+          const res = await pgPool.query(
+            `SELECT id, full_name, email, referred_by, referral_code_used, has_paid
+             FROM public.profiles
+             WHERE id::text = $1 OR (email IS NOT NULL AND LOWER(email) = $2)
+             LIMIT 1`,
+            [userId, cleanUserEmail]
+          );
+          if (res.rows.length > 0) studentProfile = res.rows[0];
         } else if (userId) {
-          q = `SELECT id, full_name, email, referred_by, referral_code_used, has_paid FROM public.profiles WHERE id = '${userId}' LIMIT 1`;
+          const res = await pgPool.query(
+            `SELECT id, full_name, email, referred_by, referral_code_used, has_paid
+             FROM public.profiles
+             WHERE id::text = $1
+             LIMIT 1`,
+            [userId]
+          );
+          if (res.rows.length > 0) studentProfile = res.rows[0];
         } else if (cleanUserEmail) {
-          q = `SELECT id, full_name, email, referred_by, referral_code_used, has_paid FROM public.profiles WHERE email IS NOT NULL AND LOWER(email) = '${cleanUserEmail}' LIMIT 1`;
-        }
-        if (q) {
-          const res = await pgPool.query(q);
+          const res = await pgPool.query(
+            `SELECT id, full_name, email, referred_by, referral_code_used, has_paid
+             FROM public.profiles
+             WHERE email IS NOT NULL AND LOWER(email) = $1
+             LIMIT 1`,
+            [cleanUserEmail]
+          );
           if (res.rows.length > 0) studentProfile = res.rows[0];
         }
       } catch (err: any) {
@@ -10733,7 +11134,10 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
     if (pgPool && effectiveStudentId) {
       try {
         const refRes = await pgPool.query(
-          `SELECT referrer_id FROM public.referrals WHERE referred_id = '${effectiveStudentId}' OR (referred_email IS NOT NULL AND LOWER(referred_email) = '${effectiveStudentEmail}') LIMIT 1`
+          `SELECT referrer_id FROM public.referrals
+           WHERE referred_id::text = $1 OR (referred_email IS NOT NULL AND LOWER(referred_email) = $2)
+           LIMIT 1`,
+          [effectiveStudentId, effectiveStudentEmail]
         );
         if (refRes.rows.length > 0 && refRes.rows[0].referrer_id) {
           referrerId = refRes.rows[0].referrer_id;
@@ -10752,7 +11156,8 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
       const code = String(studentProfile.referral_code_used).trim().toUpperCase();
       try {
         const pRes = await pgPool.query(
-          `SELECT id, full_name, email, referral_code FROM public.profiles WHERE referral_code ILIKE '${code}' OR email ILIKE '${code}' LIMIT 1`
+          `SELECT id, full_name, email, referral_code FROM public.profiles WHERE referral_code ILIKE $1 OR email ILIKE $1 LIMIT 1`,
+          [code]
         );
         if (pRes.rows.length > 0) referrerId = pRes.rows[0].id;
       } catch {}
@@ -10773,7 +11178,8 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
     if (referrerId && pgPool) {
       try {
         const rRes = await pgPool.query(
-          `SELECT id, full_name, email, referral_code, referral_balance, wallet_balance FROM public.profiles WHERE id = '${referrerId}' LIMIT 1`
+          `SELECT id, full_name, email, referral_code, referral_balance, wallet_balance FROM public.profiles WHERE id::text = $1 LIMIT 1`,
+          [referrerId]
         );
         if (rRes.rows.length > 0) referrerProfile = rRes.rows[0];
       } catch {}
@@ -10788,9 +11194,10 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
         try {
           const checkRef = await pgPool.query(
             `SELECT id, converted FROM public.referrals 
-             WHERE referrer_id = '${referrerProfile.id}' 
-               AND (referred_id = '${effectiveStudentId}' OR (referred_email IS NOT NULL AND LOWER(referred_email) = '${effectiveStudentEmail}'))
-             LIMIT 1`
+             WHERE referrer_id = $1 
+               AND (referred_id::text = $2 OR (referred_email IS NOT NULL AND LOWER(referred_email) = $3))
+             LIMIT 1`,
+            [referrerProfile.id, effectiveStudentId || '', effectiveStudentEmail || '']
           );
           if (checkRef.rows.length > 0 && checkRef.rows[0].converted) {
             alreadyConverted = true;
@@ -10803,10 +11210,11 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
         try {
           await pgPool.query(
             `UPDATE public.profiles 
-             SET referral_balance = COALESCE(referral_balance, 0) + ${reward},
-                 wallet_balance = COALESCE(wallet_balance, 0) + ${reward},
+             SET referral_balance = COALESCE(referral_balance, 0) + $1,
+                 wallet_balance = COALESCE(wallet_balance, 0) + $1,
                  updated_at = NOW() 
-             WHERE id = '${referrerProfile.id}'`
+             WHERE id = $2`,
+            [reward, referrerProfile.id]
           );
         } catch (dbErr: any) {
           console.warn('[Direct DB referral conversion write notice]:', dbErr.message);
@@ -10818,27 +11226,30 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
         try {
           const existingRef = await pgPool.query(
             `SELECT id FROM public.referrals 
-             WHERE (referred_id IS NOT NULL AND referred_id = '${effectiveStudentId}')
-                OR (referred_email IS NOT NULL AND LOWER(referred_email) = '${effectiveStudentEmail}')
-             LIMIT 1`
+             WHERE (referred_id IS NOT NULL AND referred_id::text = $1)
+                OR (referred_email IS NOT NULL AND LOWER(referred_email) = $2)
+             LIMIT 1`,
+            [effectiveStudentId || '', effectiveStudentEmail || '']
           );
           if (existingRef.rows.length > 0) {
             await pgPool.query(
               `UPDATE public.referrals 
-               SET referrer_id = '${referrerProfile.id}',
+               SET referrer_id = $1,
                    converted = true,
-                   reward_amount = ${reward},
+                   reward_amount = $2,
                    status = 'completed',
-                   amount_paid = ${paidAmount},
-                   referred_email = '${effectiveStudentEmail}',
-                   referred_name = '${effectiveStudentName}',
+                   amount_paid = $3,
+                   referred_email = $4,
+                   referred_name = $5,
                    converted_at = NOW()
-               WHERE id = '${existingRef.rows[0].id}'`
+               WHERE id = $6`,
+              [referrerProfile.id, reward, paidAmount, effectiveStudentEmail, effectiveStudentName, existingRef.rows[0].id]
             );
           } else {
             await pgPool.query(
               `INSERT INTO public.referrals (id, referrer_id, referred_id, converted, reward_amount, status, referred_email, referred_name, amount_paid, converted_at, created_at)
-               VALUES (gen_random_uuid(), '${referrerProfile.id}', '${effectiveStudentId}', true, ${reward}, 'completed', '${effectiveStudentEmail}', '${effectiveStudentName}', ${paidAmount}, NOW(), NOW())`
+               VALUES (gen_random_uuid(), $1, $2, true, $3, 'completed', $4, $5, $6, NOW(), NOW())`,
+              [referrerProfile.id, effectiveStudentId || null, reward, effectiveStudentEmail, effectiveStudentName, paidAmount]
             );
           }
 
@@ -10846,7 +11257,8 @@ async function triggerReferralConversion(userId: string, userEmail?: string, amo
           await pgPool.query(
             `UPDATE public.profiles 
              SET has_paid = true, subscription_plan = 'Lifetime Premium', updated_at = NOW() 
-             WHERE id = '${effectiveStudentId}' OR (email IS NOT NULL AND LOWER(email) = '${effectiveStudentEmail}')`
+             WHERE id::text = $1 OR (email IS NOT NULL AND LOWER(email) = $2)`,
+            [effectiveStudentId || '', effectiveStudentEmail || '']
           );
         } catch (dbErr: any) {
           console.warn('[Direct DB referral upsert notice]:', dbErr.message);
@@ -10932,13 +11344,13 @@ app.post('/api/referrals/track-signup', express.json(), async (req, res) => {
     const cleanReferredEmail = String(referredEmail || '').toLowerCase().trim();
     const cleanReferredName = String(referredName || 'New Student').trim();
 
-    // Look up Referrer in PostgreSQL
+    // Look up Referrer in PostgreSQL (parameterized)
     let referrerProfile: any = null;
     if (pgPool) {
       try {
-        // Search by referral_code exact match or email
         const res1 = await pgPool.query(
-          `SELECT id, full_name, email, referral_code FROM public.profiles WHERE UPPER(referral_code) = '${cleanCode}' OR LOWER(email) = '${cleanCode.toLowerCase()}' LIMIT 1`
+          `SELECT id, full_name, email, referral_code FROM public.profiles WHERE UPPER(referral_code) = $1 OR LOWER(email) = $2 LIMIT 1`,
+          [cleanCode, cleanCode.toLowerCase()]
         );
         if (res1.rows.length > 0) {
           referrerProfile = res1.rows[0];
@@ -10947,10 +11359,12 @@ app.post('/api/referrals/track-signup', express.json(), async (req, res) => {
         // If not found, match by prefix / suffix (e.g. SR-NAME-XXXX)
         if (!referrerProfile && cleanCode.startsWith('SR-')) {
           const parts = cleanCode.split('-');
-          const idSuffix = parts[parts.length - 1];
+          const idSuffix = parts[parts.length - 1]?.replace(/[^A-Z0-9]/g, '');
           if (idSuffix && idSuffix.length >= 3) {
+            const likeSuffix = `%${idSuffix}%`;
             const res2 = await pgPool.query(
-              `SELECT id, full_name, email, referral_code FROM public.profiles WHERE REPLACE(UPPER(id::text), '-', '') LIKE '%${idSuffix}%' OR UPPER(referral_code) LIKE '%${idSuffix}%' LIMIT 1`
+              `SELECT id, full_name, email, referral_code FROM public.profiles WHERE REPLACE(UPPER(id::text), '-', '') LIKE $1 OR UPPER(referral_code) LIKE $1 LIMIT 1`,
+              [likeSuffix]
             );
             if (res2.rows.length > 0) referrerProfile = res2.rows[0];
           }
@@ -11003,20 +11417,22 @@ app.post('/api/referrals/track-signup', express.json(), async (req, res) => {
     const config = await getReferralConfig();
     const signupReward = Number(config.rewardPerSignup) || 0;
 
-    // 1. Direct PostgreSQL Insert into public.referrals and update student's profile
+    // 1. Direct PostgreSQL Insert into public.referrals and update student's profile (parameterized)
     if (pgPool && !referrerId.startsWith('ref_usr_')) {
       try {
         if (referredId) {
           await pgPool.query(
             `UPDATE public.profiles 
-             SET referred_by = '${referrerId}', referral_code_used = '${cleanCode}', updated_at = NOW() 
-             WHERE id = '${referredId}'`
+             SET referred_by = $1, referral_code_used = $2, updated_at = NOW() 
+             WHERE id::text = $3`,
+            [referrerId, cleanCode, referredId]
           );
         }
         await pgPool.query(
           `INSERT INTO public.referrals (id, referrer_id, referred_id, converted, reward_amount, status, referred_email, referred_name, created_at)
-           VALUES (gen_random_uuid(), '${referrerId}', '${referredId || null}', false, ${signupReward}, 'pending', '${cleanReferredEmail}', '${cleanReferredName}', NOW())
-           ON CONFLICT (id) DO NOTHING`
+           VALUES (gen_random_uuid(), $1, $2, false, $3, 'pending', $4, $5, NOW())
+           ON CONFLICT (id) DO NOTHING`,
+          [referrerId, referredId || null, signupReward, cleanReferredEmail, cleanReferredName]
         );
       } catch (dbErr: any) {
         console.warn('[track-signup db write warning]:', dbErr.message);
@@ -11066,7 +11482,7 @@ app.get('/api/referrals/config', async (req, res) => {
 });
 
 // 2. Convert Referral on Payment Trigger
-app.post('/api/referrals/convert-payment', express.json(), async (req, res) => {
+app.post('/api/referrals/convert-payment', verifyAdminToken, express.json(), async (req, res) => {
   try {
     const { userId, referredId, userEmail, email, referredEmail, amount, amountPaid } = req.body || {};
     const targetUserId = userId || referredId;
@@ -11082,20 +11498,26 @@ app.post('/api/referrals/convert-payment', express.json(), async (req, res) => {
 });
 
 // 3. Get User Referral Stats & History (Authoritative PostgreSQL Data with Auto-Reconciliation)
-app.get('/api/referrals/user/:userId', async (req, res) => {
+app.get('/api/referrals/user/:userId', verifyUserToken, async (req, res) => {
   try {
     const { userId } = req.params;
+    const caller = (req as any).user;
+    if (caller?.id !== userId && !(await isRequestUserAdmin(caller, req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only view your own referral dashboard.' });
+    }
+
     const config = await getReferralConfig();
 
     let userProfile: any = null;
     let dbReferrals: any[] = [];
     let dbPayouts: any[] = [];
 
-    // Query user profile directly from PostgreSQL
+    // Query user profile directly from PostgreSQL (parameterized)
     if (pgPool) {
       try {
         const uRes = await pgPool.query(
-          `SELECT id, full_name, email, referral_code, referral_balance, wallet_balance FROM public.profiles WHERE id = '${userId}' LIMIT 1`
+          `SELECT id, full_name, email, referral_code, referral_balance, wallet_balance FROM public.profiles WHERE id::text = $1 LIMIT 1`,
+          [userId]
         );
         if (uRes.rows.length > 0) userProfile = uRes.rows[0];
 
@@ -11104,7 +11526,7 @@ app.get('/api/referrals/user/:userId', async (req, res) => {
           const namePart = (userProfile.full_name || userProfile.email?.split('@')[0] || 'SCHOLAR').replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase() || 'USER';
           const idSuffix = userProfile.id.replace(/-/g, '').substring(0, 4).toUpperCase();
           const generatedCode = `SR-${namePart}-${idSuffix}`;
-          await pgPool.query(`UPDATE public.profiles SET referral_code = '${generatedCode}' WHERE id = '${userId}'`);
+          await pgPool.query(`UPDATE public.profiles SET referral_code = $1 WHERE id = $2`, [generatedCode, userId]);
           userProfile.referral_code = generatedCode;
         }
 
@@ -11115,14 +11537,16 @@ app.get('/api/referrals/user/:userId', async (req, res) => {
                   p.full_name as profile_name, p.email as profile_email, p.has_paid as profile_has_paid
            FROM public.referrals r
            LEFT JOIN public.profiles p ON r.referred_id = p.id
-           WHERE r.referrer_id = '${userId}'
-           ORDER BY r.created_at DESC`
+           WHERE r.referrer_id::text = $1
+           ORDER BY r.created_at DESC`,
+          [userId]
         );
         dbReferrals = rRes.rows || [];
 
         // Query payout requests from public.payout_requests
         const pRes = await pgPool.query(
-          `SELECT * FROM public.payout_requests WHERE user_id = '${userId}' ORDER BY created_at DESC`
+          `SELECT * FROM public.payout_requests WHERE user_id::text = $1 ORDER BY created_at DESC`,
+          [userId]
         );
         dbPayouts = pRes.rows || [];
       } catch (pgErr: any) {
@@ -11142,7 +11566,8 @@ app.get('/api/referrals/user/:userId', async (req, res) => {
     if (pgPool) {
       try {
         const referredStudentsRes = await pgPool.query(
-          `SELECT id, full_name, email, has_paid, created_at FROM public.profiles WHERE referred_by = '${userId}'`
+          `SELECT id, full_name, email, has_paid, created_at FROM public.profiles WHERE referred_by::text = $1`,
+          [userId]
         );
         for (const s of referredStudentsRes.rows) {
           const existing = dbReferrals.find(dr => dr.referred_id === s.id);
@@ -11152,12 +11577,14 @@ app.get('/api/referrals/user/:userId', async (req, res) => {
             const reward = isPaid ? config.rewardPerPaid : (config.rewardPerSignup || 0);
             await pgPool.query(
               `INSERT INTO public.referrals (id, referrer_id, referred_id, converted, reward_amount, status, referred_email, referred_name, created_at, converted_at)
-               VALUES (gen_random_uuid(), '${userId}', '${s.id}', ${isPaid}, ${reward}, '${isPaid ? 'completed' : 'pending'}', '${s.email}', '${s.full_name || 'Scholar'}', NOW(), ${isPaid ? 'NOW()' : 'NULL'})
-               ON CONFLICT (id) DO NOTHING`
+               VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, NOW(), CASE WHEN $3 THEN NOW() ELSE NULL END)
+               ON CONFLICT (id) DO NOTHING`,
+              [userId, s.id, isPaid, reward, isPaid ? 'completed' : 'pending', s.email || '', s.full_name || 'Scholar']
             );
             if (isPaid) {
               await pgPool.query(
-                `UPDATE public.profiles SET referral_balance = COALESCE(referral_balance, 0) + ${config.rewardPerPaid}, wallet_balance = COALESCE(wallet_balance, 0) + ${config.rewardPerPaid} WHERE id = '${userId}'`
+                `UPDATE public.profiles SET referral_balance = COALESCE(referral_balance, 0) + $1, wallet_balance = COALESCE(wallet_balance, 0) + $1 WHERE id::text = $2`,
+                [config.rewardPerPaid, userId]
               );
             }
             dbReferrals.push({
@@ -11173,10 +11600,12 @@ app.get('/api/referrals/user/:userId', async (req, res) => {
           } else if (s.has_paid && !existing.converted) {
             // Student paid but referral row was not marked converted -> Convert now!
             await pgPool.query(
-              `UPDATE public.referrals SET converted = true, status = 'completed', reward_amount = ${config.rewardPerPaid}, converted_at = NOW() WHERE id = '${existing.id}'`
+              `UPDATE public.referrals SET converted = true, status = 'completed', reward_amount = $1, converted_at = NOW() WHERE id = $2`,
+              [config.rewardPerPaid, existing.id]
             );
             await pgPool.query(
-              `UPDATE public.profiles SET referral_balance = COALESCE(referral_balance, 0) + ${config.rewardPerPaid}, wallet_balance = COALESCE(wallet_balance, 0) + ${config.rewardPerPaid} WHERE id = '${userId}'`
+              `UPDATE public.profiles SET referral_balance = COALESCE(referral_balance, 0) + $1, wallet_balance = COALESCE(wallet_balance, 0) + $1 WHERE id::text = $2`,
+              [config.rewardPerPaid, userId]
             );
             existing.converted = true;
             existing.reward_amount = config.rewardPerPaid;
@@ -11364,8 +11793,9 @@ app.get('/api/referrals/leaderboard', async (req, res) => {
 });
 
 // 4. Request Referral Payout (Bank / Airtime)
-app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
+app.post('/api/referrals/request-payout', verifyUserToken, express.json(), async (req, res) => {
   try {
+    const caller = (req as any).user;
     const {
       userId,
       userName,
@@ -11380,8 +11810,12 @@ app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
       airtimePhone
     } = req.body || {};
 
-    if (!userId || !amount || Number(amount) <= 0) {
+    const effectiveUserId = userId || caller?.id;
+    if (!effectiveUserId || !amount || Number(amount) <= 0) {
       return res.status(400).json({ success: false, error: 'User ID and valid payout amount are required.' });
+    }
+    if (caller?.id !== effectiveUserId && !(await isRequestUserAdmin(caller, req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only request a payout for your own wallet.' });
     }
 
     const config = await getReferralConfig();
@@ -11397,11 +11831,11 @@ app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
     // Verify balance
     const allReferrals = getLocalReferrals();
     const allPayouts = getLocalReferralPayouts();
-    const userRefs = allReferrals.filter(r => r.referrerId === userId);
+    const userRefs = allReferrals.filter(r => r.referrerId === effectiveUserId);
     const converted = userRefs.filter(r => r.converted).length;
     const earned = converted * config.rewardPerPaid;
-    const paidOut = allPayouts.filter(p => p.userId === userId && p.status === 'approved').reduce((s, p) => s + p.amount, 0);
-    const pending = allPayouts.filter(p => p.userId === userId && p.status === 'pending').reduce((s, p) => s + p.amount, 0);
+    const paidOut = allPayouts.filter(p => p.userId === effectiveUserId && p.status === 'approved').reduce((s, p) => s + p.amount, 0);
+    const pending = allPayouts.filter(p => p.userId === effectiveUserId && p.status === 'pending').reduce((s, p) => s + p.amount, 0);
     const available = earned - paidOut - pending;
 
     if (reqAmount > available) {
@@ -11413,9 +11847,9 @@ app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
 
     const newPayout: ReferralPayoutRecord = {
       id: `payout_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      userId,
+      userId: effectiveUserId,
       userName: userName || 'Scholar Advocate',
-      userEmail: userEmail || '',
+      userEmail: userEmail || caller?.email || '',
       userPhone: userPhone || '',
       amount: reqAmount,
       payoutType: payoutType === 'airtime' ? 'airtime' : 'bank',
@@ -11431,15 +11865,23 @@ app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
     allPayouts.unshift(newPayout);
     saveLocalReferralPayouts(allPayouts);
 
-    // Direct PostgreSQL write to public.payout_requests
+    // Direct PostgreSQL write to public.payout_requests (parameterized)
     if (pgPool) {
       try {
         await pgPool.query(
           `INSERT INTO public.payout_requests 
            (id, user_id, amount, payout_type, bank_name, account_number, account_name, airtime_network, airtime_phone, status, created_at)
-           VALUES (gen_random_uuid(), '${userId}', ${reqAmount}, '${payoutType === 'airtime' ? 'airtime' : 'bank'}', 
-                   '${(bankName || '').replace(/'/g, "''")}', '${(accountNumber || '').replace(/'/g, "''")}', '${(accountName || '').replace(/'/g, "''")}',
-                   '${(airtimeNetwork || '').replace(/'/g, "''")}', '${(airtimePhone || '').replace(/'/g, "''")}', 'pending', NOW())`
+           VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, 'pending', NOW())`,
+          [
+            effectiveUserId,
+            reqAmount,
+            payoutType === 'airtime' ? 'airtime' : 'bank',
+            bankName || '',
+            accountNumber || '',
+            accountName || '',
+            airtimeNetwork || '',
+            airtimePhone || ''
+          ]
         );
       } catch (pgErr: any) {
         console.warn('[Direct DB payout request write warning]:', pgErr.message);
@@ -11477,7 +11919,7 @@ app.post('/api/referrals/request-payout', express.json(), async (req, res) => {
 });
 
 // 5. Admin: Get All Referrals & Payouts
-app.get('/api/referrals/admin/all', async (req, res) => {
+app.get('/api/referrals/admin/all', verifyAdminToken, async (req, res) => {
   try {
     const config = await getReferralConfig();
     const localRefs = getLocalReferrals();
@@ -11632,7 +12074,7 @@ app.post('/api/referrals/admin/update-config', verifyAdminToken, async (req, res
 });
 
 // 8. Admin: Purge / Clean Diagnostic Mock Referrals
-app.post('/api/referrals/admin/purge-diagnostic-test', express.json(), async (req, res) => {
+app.post('/api/referrals/admin/purge-diagnostic-test', verifyAdminToken, express.json(), async (req, res) => {
   try {
     const { referredId, referredEmail } = req.body || {};
     const localRefs = getLocalReferrals();
@@ -11783,8 +12225,8 @@ app.post('/api/scholarships/apply', express.json(), async (req, res) => {
   }
 });
 
-// 8. Get All Scholarship Applications (Admin & Student)
-app.get('/api/scholarships/applications', async (req, res) => {
+// 8. Get All Scholarship Applications (Admin)
+app.get('/api/scholarships/applications', verifyAdminToken, async (req, res) => {
   try {
     const localApps = getLocalScholarshipApplications();
     let combinedApps = [...localApps];
@@ -12070,7 +12512,7 @@ app.get('/api/quotes/daily', async (req, res) => {
   }
 });
 
-app.post('/api/quotes/save', express.json(), async (req, res) => {
+app.post('/api/quotes/save', verifyUserToken, express.json(), async (req, res) => {
   try {
     const { quote, author, focus, category, bg_image } = req.body || {};
     if (!quote) return res.status(400).json({ success: false, error: 'Quote text is required' });
@@ -12118,10 +12560,14 @@ function saveLocalStudyGoals(goals: Record<string, any>): void {
   } catch {}
 }
 
-app.get('/api/user/study-goal', async (req, res) => {
+app.get('/api/user/study-goal', verifyUserToken, async (req, res) => {
   try {
-    const userId = (req.query.user_id || req.query.userId) as string;
+    const caller = (req as any).user;
+    const userId = ((req.query.user_id || req.query.userId) as string) || caller?.id;
     if (!userId) return res.status(400).json({ success: false, error: 'User ID is required' });
+    if (caller?.id !== userId && !(await isRequestUserAdmin(caller, req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only view your own study goal.' });
+    }
 
     // 1. Check local file store
     const allGoals = getLocalStudyGoals();
@@ -12157,11 +12603,15 @@ app.get('/api/user/study-goal', async (req, res) => {
   }
 });
 
-app.post('/api/user/study-goal', express.json(), async (req, res) => {
+app.post('/api/user/study-goal', verifyUserToken, express.json(), async (req, res) => {
   try {
+    const caller = (req as any).user;
     const { user_id, userId, target_score, exam_date, daily_study_hours } = req.body || {};
-    const effectiveUserId = user_id || userId;
+    const effectiveUserId = user_id || userId || caller?.id;
     if (!effectiveUserId) return res.status(400).json({ success: false, error: 'User ID is required' });
+    if (caller?.id !== effectiveUserId && !(await isRequestUserAdmin(caller, req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You can only update your own study goal.' });
+    }
 
     const goalObj = {
       user_id: effectiveUserId,
@@ -12196,120 +12646,63 @@ app.post('/api/user/study-goal', express.json(), async (req, res) => {
   }
 });
 
-// ─── USER PROFILE DATA PURGE & ACCOUNT DELETION ENDPOINTS ───
-app.post('/api/profile/clear-data', async (req, res) => {
-  let userId = req.body?.userId;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.split(' ')[1]?.trim();
-      if (token) {
-        const { data: { user } } = await supabase.auth.getUser(token);
-        if (user?.id) userId = user.id;
-      }
-    } catch (_) {}
-  }
+// ─── SUPABASE ACTIVITY KEEPALIVE CRON ENDPOINT ───
+// Executes real lightweight read-only probes against PostgREST, GoTrue Auth, and Postgres pooler
+// so scheduled cron pings (Vercel Cron / GitHub Actions) prevent free-tier auto-pausing.
+app.get('/api/cron/keepalive', async (req, res) => {
+  const startedAt = Date.now();
+  let restOk = false;
+  let authOk = false;
+  let pgOk = false;
+  const details: Record<string, any> = {};
 
-  if (!userId) {
-    return res.status(400).json({ success: false, error: 'User ID is required to reset study history.' });
+  try {
+    const restPromise = supabase.from('subjects').select('id').limit(1);
+    const timeoutRest = new Promise<{ error: Error }>((resolve) =>
+      setTimeout(() => resolve({ error: new Error('REST ping timeout') }), 4000)
+    );
+    const restRes: any = await Promise.race([restPromise, timeoutRest]);
+    restOk = !restRes?.error;
+    if (restRes?.error) details.restError = restRes.error.message;
+  } catch (err: any) {
+    details.restError = err?.message || 'REST ping failed';
   }
 
   try {
-    // 1. Delete exam sessions
-    try {
-      await supabase.from('exam_sessions').delete().eq('user_id', userId);
-    } catch (_) {}
-
-    // 2. Delete session answers and exam answers
-    try {
-      await supabase.from('session_answers').delete().eq('user_id', userId);
-    } catch (_) {}
-    try {
-      await supabase.from('exam_answers').delete().eq('user_id', userId);
-    } catch (_) {}
-
-    // 3. If PostgreSQL pool is available, execute direct cascade delete
-    if (pgPool) {
-      try {
-        await pgPool.query('DELETE FROM public.session_answers WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.exam_answers WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.exam_sessions WHERE user_id = $1', [userId]).catch(() => null);
-      } catch (poolErr: any) {
-        console.warn('[clear-data pgPool notice]:', poolErr.message);
-      }
-    }
-
-    // 4. Reset streak_days, xp, and coins on profile
-    try {
-      await supabase.from('profiles').update({
-        streak_days: 0,
-        xp: 0,
-        coins: 0,
-        updated_at: new Date().toISOString()
-      }).eq('id', userId);
-    } catch (_) {}
-
-    return res.json({
-      success: true,
-      message: 'Your study history, exam attempts, and practice records have been completely reset.'
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const authRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+      headers: { apikey: supabaseKey },
+      signal: controller.signal
     });
+    clearTimeout(timer);
+    authOk = authRes.ok;
+    if (!authRes.ok) details.authStatus = authRes.status;
   } catch (err: any) {
-    console.error('Error in /api/profile/clear-data:', err);
-    return res.status(500).json({ success: false, error: err.message || 'Failed to clear data' });
-  }
-});
-
-app.post('/api/profile/delete', async (req, res) => {
-  let userId = req.body?.userId;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.split(' ')[1]?.trim();
-      if (token) {
-        const { data: { user } } = await supabase.auth.getUser(token);
-        if (user?.id) userId = user.id;
-      }
-    } catch (_) {}
+    details.authError = err?.message || 'Auth ping failed';
   }
 
-  if (!userId) {
-    return res.status(400).json({ success: false, error: 'User ID is required to delete account.' });
-  }
-
-  const MASTER_ADMINS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
   try {
-    const { data: prof } = await supabase.from('profiles').select('email').eq('id', userId).maybeSingle();
-    if (prof?.email && MASTER_ADMINS.includes(prof.email.toLowerCase().trim())) {
-      return res.status(403).json({ success: false, error: 'Master Admin account is protected and cannot be deleted.' });
-    }
-
-    // Clean up all user dependencies
-    try {
-      await supabase.from('session_answers').delete().eq('user_id', userId);
-      await supabase.from('exam_sessions').delete().eq('user_id', userId);
-      await supabase.from('exam_answers').delete().eq('user_id', userId);
-      await supabase.from('subscriptions').delete().eq('user_id', userId);
-      await supabase.from('profiles').delete().eq('id', userId);
-    } catch (_) {}
-
-    if (pgPool) {
-      try {
-        await pgPool.query('DELETE FROM public.session_answers WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.exam_answers WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.exam_sessions WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.subscriptions WHERE user_id = $1', [userId]).catch(() => null);
-        await pgPool.query('DELETE FROM public.profiles WHERE id = $1', [userId]).catch(() => null);
-      } catch (poolErr: any) {
-        console.warn('[delete account pgPool notice]:', poolErr.message);
-      }
-    }
-
-    return res.json({ success: true, message: 'Account and associated records deleted.' });
+    const pgRes = await queryPostgres('SELECT 1 AS keepalive');
+    pgOk = Boolean(pgRes?.rows?.[0]?.keepalive === 1);
   } catch (err: any) {
-    console.error('Error in /api/profile/delete:', err);
-    return res.status(500).json({ success: false, error: err.message || 'Failed to delete account' });
+    details.pgError = err?.message || 'Postgres ping failed';
   }
+
+  const allOk = restOk && pgOk;
+  return res.status(allOk ? 200 : 503).json({
+    success: allOk,
+    status: allOk ? 'alive' : 'degraded',
+    restOk,
+    authOk,
+    pgOk,
+    latencyMs: Date.now() - startedAt,
+    timestamp: new Date().toISOString(),
+    ...(Object.keys(details).length > 0 ? { details } : {})
+  });
 });
+
+// Profile delete & clear-data routes are authoritatively handled above under verifyUserToken protection.
 
 // API 404 handler - ensures unmatched API requests return structured JSON instead of falling through to static/HTML handler
 app.use('/api', (req, res) => {

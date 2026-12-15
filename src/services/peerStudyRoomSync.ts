@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { authFetch } from '@/lib/apiAuth';
 import { type StudyRoomMeta, type StudyRoomRecord, type RoomParticipant } from '@/types/studyRoomTypes';
 
 const LOBBY_CHANNEL_NAME = 'study_rooms_global_lobby';
@@ -263,7 +264,7 @@ class PeerStudyRoomSyncService {
   public async deleteRoom(roomId: string): Promise<boolean> {
     this.broadcastRoomDeletion(roomId);
     try {
-      const res = await fetch(`/api/study-rooms/${encodeURIComponent(roomId)}`, {
+      const res = await authFetch(`/api/study-rooms/${encodeURIComponent(roomId)}`, {
         method: 'DELETE'
       });
       return res.ok;
@@ -350,7 +351,7 @@ class PeerStudyRoomSyncService {
 
     // Call REST API in background to persist
     try {
-      const res = await fetch('/api/study-rooms', {
+      const res = await authFetch('/api/study-rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params)

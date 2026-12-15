@@ -110,13 +110,13 @@ export const AppLayout = () => {
       return;
     }
     setIsSyncingPending(true);
-    toast.info('Syncing offline data to Cloud...');
+    toast.info('Saving your offline practice progress...');
     await processSyncQueue();
     const newCount = await getPendingQueueCount();
     setPendingSyncCount(newCount);
     setIsSyncingPending(false);
     if (newCount === 0) {
-      toast.success('All offline records successfully synced to Supabase!');
+      toast.success('All offline practice progress is saved to your account!');
     }
   };
 
@@ -215,7 +215,7 @@ export const AppLayout = () => {
               </div>
               <div>
                 <div className="text-xs font-bold text-foreground group-hover:text-primary transition-colors">
-                  {profile?.streak_days || 0} Day Sequence
+                  {profile?.streak_days || 0} Day Study Streak
                 </div>
                 <div className="text-[10px] text-muted-foreground">
                   Rewards & Streak Hub
@@ -229,17 +229,17 @@ export const AppLayout = () => {
             </div>
           </button>
 
-          {/* Sync Pending Badge (Desktop) */}
+          {/* Save Pending Progress Badge (Desktop) */}
           {pendingSyncCount > 0 && (
             <button
               onClick={handleManualSync}
               disabled={isSyncingPending}
               className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-400 text-xs font-bold hover:bg-amber-500/25 transition-all shadow-sm group"
-              title="Click to process pending offline sync queue"
+              title="Click to save your offline practice progress to your account"
             >
               <div className="flex items-center gap-2">
                 <CloudUpload className={`w-3.5 h-3.5 ${isSyncingPending ? 'animate-bounce' : 'text-amber-500'}`} />
-                <span>Sync Pending ({pendingSyncCount})</span>
+                <span>Save Progress ({pendingSyncCount})</span>
               </div>
               <RefreshCw className={`w-3 h-3 ${isSyncingPending ? 'animate-spin' : 'group-hover:rotate-180 transition-transform'}`} />
             </button>
@@ -495,7 +495,7 @@ export const AppLayout = () => {
                       <Flame className="w-3.5 h-3.5 fill-slate-950" />
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-foreground">{profile?.streak_days || 0} Day Sequence</p>
+                      <p className="text-xs font-bold text-foreground">{profile?.streak_days || 0} Day Study Streak</p>
                       <p className="text-[10px] text-muted-foreground">Tap for Rewards & Coins Hub</p>
                     </div>
                   </div>

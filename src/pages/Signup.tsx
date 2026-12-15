@@ -62,35 +62,104 @@ const Signup = () => {
       const cleanName = fullName.trim();
       const cleanRefCode = referralCode.trim().toUpperCase();
 
-      const { data, error: signUpError } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password,
-        options: {
-          data: {
-            full_name: cleanName,
-            phone_number: cleanPhone,
-            phone: cleanPhone,
-            role: 'student',
-            referral_code_used: cleanRefCode || undefined
+      const isNetErr = (err: any) => {
+        const lower = String(err?.message || err?.error_description || err?.msg || '').toLowerCase();
+        const status = Number(err?.status || 0);
+        return (
+          status === 503 ||
+          lower.includes('unreachable') ||
+          lower.includes('network_error') ||
+          lower.includes('failed to fetch') ||
+          lower.includes('network') ||
+          lower.includes('auth session or user missing')
+        );
+      };
+
+      let data: any = null;
+      let signUpError: any = null;
+      try {
+        const res = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            data: {
+              full_name: cleanName,
+              phone_number: cleanPhone,
+              phone: cleanPhone,
+              role: 'student',
+              referral_code_used: cleanRefCode || undefined
+            }
           }
-        }
-      });
+        });
+        data = res.data;
+        signUpError = res.error;
+      } catch (caught: any) {
+        signUpError = caught;
+      }
+
+      if (signUpError && isNetErr(signUpError)) {
+        try {
+          const relayRes = await fetch(getApiUrl('/api/auth/signup'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: cleanEmail,
+              password,
+              fullName: cleanName,
+              phone: cleanPhone,
+              referralCode: cleanRefCode || undefined
+            })
+          });
+          const relayJson = await relayRes.json().catch(() => ({}));
+          if (relayRes.ok && relayJson?.success) {
+            data = { user: relayJson.user, session: relayJson.session };
+            signUpError = null;
+            if (relayJson?.session?.access_token && relayJson?.session?.refresh_token) {
+              await supabase.auth.setSession({
+                access_token: relayJson.session.access_token,
+                refresh_token: relayJson.session.refresh_token
+              }).catch(() => {});
+            }
+          } else if (relayRes.status === 409) {
+            signUpError = { message: 'User already registered' };
+          } else if (relayJson?.error) {
+            signUpError = { message: relayJson.error, code: relayJson.code, status: relayRes.status };
+          }
+        } catch (_) {}
+      }
 
       if (signUpError) {
-        if (signUpError.message.includes('User already registered') || signUpError.message.toLowerCase().includes('already exists') || signUpError.message.toLowerCase().includes('user already exists')) {
+        const lowerErr = String(signUpError.message || '').toLowerCase();
+        if (lowerErr.includes('user already registered') || lowerErr.includes('already exists')) {
           // Attempt automatic sign-in & account reactivation
           try {
-            const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+            let signInRes: any = await supabase.auth.signInWithPassword({
               email: cleanEmail,
               password: password
-            });
+            }).catch((e: any) => ({ data: null, error: e }));
 
-            if (!signInError && signInData?.user) {
-              const activeUserId = signInData.user.id;
+            if (signInRes?.error && isNetErr(signInRes.error)) {
+              const relayLogin = await fetch(getApiUrl('/api/auth/login'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: cleanEmail, password })
+              }).then(r => r.json()).catch(() => null);
+              if (relayLogin?.success && relayLogin?.session?.access_token && relayLogin?.session?.refresh_token) {
+                await supabase.auth.setSession({
+                  access_token: relayLogin.session.access_token,
+                  refresh_token: relayLogin.session.refresh_token
+                }).catch(() => {});
+                signInRes = { data: { user: relayLogin.user, session: relayLogin.session }, error: null };
+              }
+            }
+
+            if (!signInRes?.error && signInRes?.data?.user) {
+              const activeUserId = signInRes.data.user.id;
 
               // Reactivate account on server and refresh profile
               try {
-                await fetch(getApiUrl('/api/auth/reactivate-user'), {
+                const { authFetch } = await import('@/lib/apiAuth');
+                await authFetch('/api/auth/reactivate-user', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -129,8 +198,10 @@ const Signup = () => {
           } catch {
             setError("An account with this email already exists. Please proceed to the Sign In page.");
           }
-        } else if (signUpError.message.includes('Failed to fetch')) {
-          setError("Connection failed. If you hosted on Netlify, please ensure 'VITE_SUPABASE_URL' and 'VITE_SUPABASE_ANON_KEY' environment variables are set in your Netlify Site Settings.");
+        } else if (signUpError?.code === 'SUPABASE_PROJECT_PAUSED_OR_UNREACHABLE' || lowerErr.includes('paused due to inactivity')) {
+          setError(signUpError.message);
+        } else if (isNetErr(signUpError)) {
+          setError("Unable to reach the authentication server cleanly. Please check your internet connection and try again.");
         } else {
           setError(signUpError.message);
         }
@@ -200,7 +271,7 @@ const Signup = () => {
         }
 
         // Automatically dispatch welcome email via SMTP in background
-        sendWelcomeEmail(cleanEmail, cleanName, 'student').catch(e => console.warn('Welcome email error:', e));
+        sendWelcomeEmail(cleanEmail, cleanName).catch(e => console.warn('Welcome email error:', e));
 
         // If session was returned right away
         if (data.session) {
@@ -210,8 +281,9 @@ const Signup = () => {
         }
       }
     } catch (err: any) {
-      if (err.message?.includes('Failed to fetch')) {
-        setError("Network error: Please configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Netlify Site Settings.");
+      const lower = String(err?.message || '').toLowerCase();
+      if (lower.includes('failed to fetch') || lower.includes('network') || lower.includes('unreachable')) {
+        setError("Unable to reach the authentication server cleanly. Please check your internet connection and try again.");
       } else {
         setError(err.message || "Failed to create account. Please try again.");
       }

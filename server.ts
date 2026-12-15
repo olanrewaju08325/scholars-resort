@@ -34,6 +34,14 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running with WebSocket study room support on http://0.0.0.0:${PORT}`);
   });
+
+  // Periodic keepalive heartbeat every 6 hours on long-running server instances
+  const keepaliveTimer = setInterval(() => {
+    fetch(`http://127.0.0.1:${PORT}/api/cron/keepalive`).catch(() => {});
+  }, 6 * 60 * 60 * 1000);
+  if (typeof keepaliveTimer.unref === 'function') {
+    keepaliveTimer.unref();
+  }
 }
 
 // Only launch standalone listener in long-running container or local dev environments

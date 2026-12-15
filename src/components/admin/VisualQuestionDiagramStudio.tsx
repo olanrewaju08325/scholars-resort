@@ -21,6 +21,7 @@ import {
 import { splitPdfIntoChunks, processPdfChunksStreaming } from '@/lib/pdfProcessor';
 import { OFFICIAL_JAMB_SUBJECTS, normalizeSubjectName } from '@/utils/subjectUtils';
 import { supabase } from '@/lib/supabase';
+import { authFetch } from '@/lib/apiAuth';
 import { fetchAllRowsPaginated } from '@/lib/supabasePagination';
 import { MathText } from '@/components/MathText';
 import { toast } from 'sonner';

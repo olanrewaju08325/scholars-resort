@@ -43,7 +43,7 @@ export default function Landing() {
     const fetchData = async () => {
       try {
         const { data: settings } = await supabase.from('admin_settings').select('setting_value').eq('setting_key', 'global_config').single();
-        const targetDate = settings?.setting_value?.jamb_date ? new Date(settings.setting_value.jamb_date) : new Date('2026-04-15T08:00:00');
+        const targetDate = settings?.setting_value?.jamb_date ? new Date(settings.setting_value.jamb_date) : new Date('2027-04-19T08:00:00');
         
         const diff = Math.floor((targetDate.getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24));
         setDaysToJamb(diff > 0 ? diff : 0);
@@ -123,7 +123,7 @@ export default function Landing() {
             initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }}
             className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-4 py-1.5 text-xs sm:text-sm font-bold text-primary mb-6 shadow-sm backdrop-blur-md"
           >
-            <Sparkles className="w-4 h-4 text-primary animate-spin-slow" /> Next-Gen JAMB UTME & CBT Platform
+            <Sparkles className="w-4 h-4 text-primary" /> Smart JAMB UTME & CBT Practice Platform
           </motion.div>
           
           <motion.h1 
