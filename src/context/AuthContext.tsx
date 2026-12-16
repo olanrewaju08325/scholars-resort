@@ -4,6 +4,12 @@ import { getApiUrl } from '@/lib/utils';
 import { apiHealthFetch } from '@/utils/api-health';
 import { toast } from 'sonner';
 import type { Session, User } from '@supabase/supabase-js';
+import {
+  DEVICE_MODE_META,
+  type DeviceMode,
+  detectHardwareDeviceMode,
+  normalizeDeviceMode,
+} from '@/utils/deviceMode';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -94,6 +100,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     return null;
   });
   const [isDeviceLocked, setIsDeviceLocked] = useState(false);
+  const [lockedPairedMode, setLockedPairedMode] = useState<DeviceMode | null>(null);
   const [loading, setLoading] = useState(true);
   const [resetRequesting, setResetRequesting] = useState(false);
   const isMounted = useRef(true);
@@ -447,7 +454,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     };
   }, [user]);
 
-  // Device Lock Check — runs once profile is loaded
+  // Device Lock Check — runs once profile is loaded (1 account = 1 device + paired mode for paid students)
   useEffect(() => {
     if (!profile) return;
 
@@ -458,6 +465,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       isAuthorizedAdminEmail(user?.email)
     ) {
       setIsDeviceLocked(false);
+      setLockedPairedMode(null);
       const localDeviceId = localStorage.getItem('scholars_resort_device_uuid');
       if (!localDeviceId) {
         const newDeviceId = profile.device_uuid || crypto.randomUUID();
@@ -468,23 +476,31 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
 
     const localDeviceId = localStorage.getItem('scholars_resort_device_uuid');
+    let uuidLocked = false;
 
     if (!localDeviceId && !profile.device_uuid) {
       // First login ever — register this device
       const newDeviceId = crypto.randomUUID();
       localStorage.setItem('scholars_resort_device_uuid', newDeviceId);
       supabase.from('profiles').update({ device_uuid: newDeviceId }).eq('id', profile.id).then();
-      setIsDeviceLocked(false);
+      uuidLocked = false;
     } else if (!localDeviceId && profile.device_uuid) {
       // New device or cleared storage
-      setIsDeviceLocked(true);
+      uuidLocked = true;
     } else if (profile.device_uuid && localDeviceId !== profile.device_uuid) {
       // Different device than registered
-      setIsDeviceLocked(true);
-    } else {
-      setIsDeviceLocked(false);
+      uuidLocked = true;
     }
 
+    // Paid Device Mode Enforcement (e.g. if user paid strictly for Phone Mode, prevent using on Desktop/Tablet)
+    const pairedMode = normalizeDeviceMode(
+      (user?.user_metadata as any)?.preferred_device_mode || (profile as any)?.preferred_device_mode
+    );
+    const currentHardware = detectHardwareDeviceMode();
+    const modeMismatch = Boolean(profile.has_paid && pairedMode && currentHardware !== pairedMode);
+
+    setLockedPairedMode(modeMismatch ? pairedMode : null);
+    setIsDeviceLocked(uuidLocked || modeMismatch);
     setLoading(false);
   }, [profile, user]);
 
@@ -495,8 +511,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       const { error } = await supabase.from('support_tickets').insert({
         user_id: profile.id,
         category: 'device_reset',
-        subject: 'Device Reset Request',
-        message: `User ${profile.full_name} (${profile.id}) is requesting a device reset. Their account is locked to a different device.`,
+        subject: lockedPairedMode ? 'Device Mode Switch Request' : 'Device Reset Request',
+        message: lockedPairedMode
+          ? `User ${profile.full_name} (${profile.id}) requested a switch from paired ${DEVICE_MODE_META[lockedPairedMode].shortLabel} to ${DEVICE_MODE_META[detectHardwareDeviceMode()].shortLabel}.`
+          : `User ${profile.full_name} (${profile.id}) is requesting a device reset. Their account is locked to a different device.`,
         status: 'open',
       });
       if (error) throw error;
@@ -521,14 +539,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   return (
     <AuthContext.Provider value={{ user, profile, isDeviceLocked, loading, signOut, refreshProfile }}>
       {!loading && isDeviceLocked ? (
-        <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-slate-900 border border-slate-800 p-8 rounded-2xl text-center shadow-2xl space-y-4">
+        <div className="min-h-[100dvh] bg-slate-950 text-slate-200 flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-slate-900 border border-slate-800 p-6 sm:p-8 rounded-2xl text-center shadow-2xl space-y-4">
             <div className="w-16 h-16 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto mb-2">
               <svg className="w-8 h-8 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m0 0v2m0-2h2m-2 0H10m2-8V5a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2" />
               </svg>
             </div>
-            <h2 className="text-2xl font-bold text-amber-400">Device Security Policy</h2>
+            <h2 className="text-2xl font-bold text-amber-400">
+              {lockedPairedMode ? `${DEVICE_MODE_META[lockedPairedMode].shortLabel} Only` : 'Device Security Policy'}
+            </h2>
             
             <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-left space-y-2 text-xs text-slate-300">
               <p className="font-semibold text-slate-200 flex items-center gap-1.5">
@@ -538,21 +558,27 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
               <p className="text-slate-400 leading-relaxed">
                 To guarantee examination integrity, UTME mock score fairness, and account security, each student account is paired to <strong>one active device</strong>.
               </p>
-              <p className="text-slate-400 leading-relaxed">
-                Your account is currently bound to your previous device. You can continue studying on your original device, or click below to submit a 1-click device reset request.
-              </p>
+              {lockedPairedMode ? (
+                <p className="text-slate-400 leading-relaxed">
+                  This account was activated for <strong>{DEVICE_MODE_META[lockedPairedMode].label}</strong> and is currently opened on a <strong>{DEVICE_MODE_META[detectHardwareDeviceMode()].shortLabel}</strong>. Please open it on your paired device, or request a device switch below.
+                </p>
+              ) : (
+                <p className="text-slate-400 leading-relaxed">
+                  Your account is currently bound to your previous device. You can continue studying on your original device, or click below to submit a 1-click device reset request.
+                </p>
+              )}
             </div>
 
             <button
               onClick={handleRequestDeviceReset}
               disabled={resetRequesting}
-              className="w-full h-12 bg-primary text-primary-foreground font-bold rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shadow-lg shadow-primary/20 text-sm"
+              className="w-full min-h-[48px] bg-primary text-primary-foreground font-bold rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shadow-lg shadow-primary/20 text-sm"
             >
-              {resetRequesting ? 'Submitting Reset Request...' : 'Request Instant Device Reset'}
+              {resetRequesting ? 'Submitting Reset Request...' : lockedPairedMode ? 'Request Device Mode Switch' : 'Request Instant Device Reset'}
             </button>
             <button
               onClick={signOut}
-              className="w-full h-10 text-xs text-slate-400 hover:text-slate-200 transition-colors"
+              className="w-full min-h-[44px] text-xs text-slate-400 hover:text-slate-200 transition-colors"
             >
               Sign out and use original device
             </button>

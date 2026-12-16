@@ -227,20 +227,20 @@ const PracticeSetup = () => {
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-4">
-      <Card className="w-full max-w-md bg-card border-border shadow-xl">
-        <CardHeader className="text-center">
-          <PlayCircle className="w-12 h-12 text-primary mx-auto mb-4" />
-          <CardTitle className="text-2xl font-display">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-background text-foreground flex items-center justify-center p-3 sm:p-6 py-6 sm:py-10">
+      <Card className="w-full max-w-lg bg-card border-border shadow-xl">
+        <CardHeader className="text-center p-4 sm:p-6">
+          <PlayCircle className="w-10 h-10 sm:w-12 sm:h-12 text-primary mx-auto mb-3" />
+          <CardTitle className="text-xl sm:text-2xl font-display">
             {mode === 'topic' ? 'Topic Drill' : mode === 'speed' ? 'Speed Test' : mode === 'daily' ? 'Daily Quiz' : 'Subject Practice'}
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-xs sm:text-sm">
             {mode === 'topic' ? 'Select a subject and topic to drill down.' : mode === 'speed' ? '20 questions, 10 minutes. Go!' : 'Select a subject to begin.'}
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-6">
+        <CardContent className="p-4 sm:p-6 pt-0 space-y-5">
           {loading ? (
-            <div className="text-center text-muted-foreground">Loading subjects...</div>
+            <div className="text-center text-muted-foreground py-6">Loading subjects...</div>
           ) : (
             <>
               <div className="space-y-2">
@@ -278,11 +278,11 @@ const PracticeSetup = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Difficulty</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium block">Difficulty</label>
                   <select 
-                    className="w-full bg-muted border border-border rounded-md p-3"
+                    className="w-full min-h-[44px] bg-muted border border-border rounded-lg px-3 py-2 text-sm"
                     value={difficulty}
                     onChange={e => setDifficulty(e.target.value)}
                   >
@@ -290,19 +290,19 @@ const PracticeSetup = () => {
                     <option value="easy">Easy</option>
                     <option value="medium">Medium</option>
                     <option value="hard">Hard</option>
-                    <option value="adaptive">Adaptive</option>
+                    <option value="adaptive">Adaptive (Smart Accuracy)</option>
                   </select>
                 </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Questions</label>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium block">Questions</label>
                   {mode === 'speed' ? (
-                    <div className="w-full bg-muted/70 border border-border rounded-md p-3 text-sm flex items-center justify-between">
+                    <div className="w-full min-h-[44px] bg-muted/70 border border-border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2">
                       <span className="font-semibold text-foreground">20 Questions</span>
-                      <span className="text-xs bg-amber-500/10 text-amber-500 px-2 py-0.5 rounded font-medium">10 min Sprint</span>
+                      <span className="text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 px-2 py-0.5 rounded font-medium">10 min</span>
                     </div>
                   ) : (
                     <select 
-                      className="w-full bg-muted border border-border rounded-md p-3"
+                      className="w-full min-h-[44px] bg-muted border border-border rounded-lg px-3 py-2 text-sm"
                       value={questionCount}
                       onChange={e => setQuestionCount(e.target.value)}
                     >
@@ -316,12 +316,12 @@ const PracticeSetup = () => {
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Session Timer Pacing</label>
-                <div className="grid grid-cols-2 gap-2">
+                <label className="text-sm font-medium block">Session Timer Pacing</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setPacingMode('untimed')}
-                    className={`p-3 text-left rounded-xl border text-xs font-semibold transition-all ${
+                    className={`min-h-[56px] p-3 text-left rounded-xl border text-xs font-semibold transition-all ${
                       pacingMode === 'untimed'
                         ? 'border-primary bg-primary/10 text-primary ring-1 ring-primary'
                         : 'border-border bg-muted/50 text-muted-foreground hover:bg-muted'
@@ -334,47 +334,47 @@ const PracticeSetup = () => {
                   <button
                     type="button"
                     onClick={() => setPacingMode('timed')}
-                    className={`p-3 text-left rounded-xl border text-xs font-semibold transition-all ${
+                    className={`min-h-[56px] p-3 text-left rounded-xl border text-xs font-semibold transition-all ${
                       pacingMode === 'timed'
                         ? 'border-primary bg-primary/10 text-primary ring-1 ring-primary'
                         : 'border-border bg-muted/50 text-muted-foreground hover:bg-muted'
                     }`}
                   >
                     <div className="font-bold text-foreground text-sm mb-0.5">Timed Sprint</div>
-                    <div>Countdown timer active (e.g. 1 min / Q).</div>
+                    <div>Countdown timer active (e.g. 40s / question).</div>
                   </button>
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Learning Style</label>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium block">Learning Style</label>
                 <select 
-                  className="w-full bg-muted border border-border rounded-md p-3"
+                  className="w-full min-h-[44px] bg-muted border border-border rounded-lg px-3 py-2 text-sm"
                   value={learningStyle}
                   onChange={e => setLearningStyle(e.target.value)}
                 >
-                  <option value="normal">Normal Practice</option>
-                  <option value="rapid">Rapid Fire</option>
-                  <option value="weakness">Weakness Drill</option>
-                  <option value="revision">Revision Mode</option>
+                  <option value="normal">Normal Practice (Detailed Review)</option>
+                  <option value="rapid">Rapid Fire (Quick 3s Auto-Next)</option>
+                  <option value="weakness">Weakness Drill (Low-Accuracy Topics)</option>
+                  <option value="revision">Revision Mode (Previously Attempted)</option>
                 </select>
               </div>
 
-              <div className="space-y-3 pt-4">
+              <div className="space-y-2.5 pt-2">
                 {mistakeCount > 0 && (
                   <Button 
                     variant="destructive" 
                     onClick={() => navigate('/practice/session', { state: { mode: 'mistakes' } })} 
-                    className="w-full h-12 text-sm font-bold flex items-center justify-center gap-2"
+                    className="w-full min-h-[48px] text-sm font-bold flex items-center justify-center gap-2 rounded-xl"
                   >
-                    <AlertCircle className="w-5 h-5" /> Retake {mistakeCount} Missed Questions
+                    <AlertCircle className="w-4 h-4 shrink-0" /> Retake {mistakeCount} Missed Questions
                   </Button>
                 )}
                 
-                <Button onClick={handleStart} className="w-full h-12 text-lg font-bold" disabled={!selectedSubject}>
+                <Button onClick={handleStart} className="w-full min-h-[48px] text-base font-bold rounded-xl" disabled={!selectedSubject}>
                   Start Practice Session
                 </Button>
-                <Button variant="ghost" onClick={() => navigate('/dashboard')} className="w-full">
+                <Button variant="ghost" onClick={() => navigate('/dashboard')} className="w-full min-h-[44px] rounded-xl">
                   Cancel
                 </Button>
               </div>

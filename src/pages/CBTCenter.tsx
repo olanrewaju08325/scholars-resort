@@ -333,18 +333,18 @@ export default function CBTCenter() {
   };
 
   return (
-    <div className="flex-1 p-4 md:p-8 overflow-y-auto w-full max-w-7xl mx-auto space-y-8 bg-background text-foreground min-h-screen pb-20">
+    <div className="flex-1 p-3 sm:p-5 md:p-8 overflow-y-auto overflow-x-hidden w-full max-w-7xl mx-auto space-y-6 sm:space-y-8 bg-background text-foreground min-h-[100dvh] pb-20">
       
       {/* Header */}
       <motion.div 
         initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}
-        className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border/50 pb-6"
+        className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border/50 pb-5 sm:pb-6"
       >
         <div>
-          <h1 className="text-3xl font-bold font-display tracking-tight text-foreground flex items-center gap-3">
-            <Timer className="w-8 h-8 text-primary" /> CBT Testing Center
+          <h1 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-foreground flex items-center gap-2.5 sm:gap-3">
+            <Timer className="w-7 h-7 sm:w-8 sm:h-8 text-primary shrink-0" /> CBT Testing Center
           </h1>
-          <p className="text-muted-foreground mt-1 text-lg">Simulate the real JAMB experience or hone your skills with targeted practice.</p>
+          <p className="text-muted-foreground mt-1 text-sm sm:text-base md:text-lg">Simulate the real JAMB experience or hone your skills with targeted practice.</p>
         </div>
         
         {/* Active Session Warning / Resume */}
@@ -352,7 +352,7 @@ export default function CBTCenter() {
           <div className="flex gap-2">
             <Button 
               variant="default" 
-              className="shadow-lg bg-orange-500 hover:bg-orange-600"
+              className="shadow-lg bg-orange-500 hover:bg-orange-600 min-h-[44px]"
               disabled={isLocked || isStarting}
               onClick={() => handleLaunchExam('/exam')}
             >
@@ -368,7 +368,7 @@ export default function CBTCenter() {
             </Button>
             <Button 
               variant="outline" 
-              className="shadow-lg text-destructive border-destructive hover:bg-destructive/10" 
+              className="shadow-lg text-destructive border-destructive hover:bg-destructive/10 min-h-[44px]" 
               disabled={isLocked || isStarting}
               onClick={async () => {
                 await abandonCurrentExam(activeSession?.id);
@@ -381,7 +381,7 @@ export default function CBTCenter() {
         ) : (
           <Button 
             variant="outline" 
-            className="shadow-lg" 
+            className="shadow-lg min-h-[44px]" 
             disabled={isLocked || isStarting}
             onClick={() => handleLaunchExam('/exam')}
           >
@@ -399,17 +399,17 @@ export default function CBTCenter() {
       </motion.div>
 
       {/* Device Compatibility Note */}
-      <div className="p-4 rounded-2xl bg-card border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-card border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="flex items-start sm:items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 border border-primary/20">
             <Monitor className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
             <h2 className="font-bold text-sm text-foreground">
-              Phone Touch &amp; Desktop Keyboard Ready
+              Fitted for Phone, Tablet &amp; Desktop (System Recommended)
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-              Swipe or tap cleanly on your phone, or use official JAMB 8-key shortcuts (<kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">A–D</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">N</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">P</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">S</kbd>) on a laptop.
+              Desktop / Laptop is recommended for full JAMB 8-key (<kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">A–D</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">N</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">P</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">S</kbd>) hall simulation; Phone &amp; Tablet adapt cleanly in portrait or landscape.
             </p>
           </div>
         </div>

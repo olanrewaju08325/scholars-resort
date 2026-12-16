@@ -441,6 +441,19 @@ export class QuestionFlowService {
               const { data } = await query.limit(Math.max(targetCount * 2, 60));
               if (data && data.length > 0) {
                 retrieved = data;
+              } else if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
+                // Fallback within the same topic across all difficulties before expanding to full subject
+                const { data: topicAnyDiff } = await supabase
+                  .from('questions')
+                  .select(QUESTION_SELECT_FIELDS)
+                  .eq('is_active', true)
+                  .in('subject_id', validSubUuids)
+                  .eq('topic_id', config.topicId)
+                  .limit(Math.max(targetCount * 2, 60));
+                if (topicAnyDiff && topicAnyDiff.length > 0) {
+                  retrieved = topicAnyDiff;
+                  warnings.push(`Expanded ${config.difficulty} topic drill to include all verified difficulty levels in this topic.`);
+                }
               }
             }
 
@@ -467,7 +480,21 @@ export class QuestionFlowService {
                 subjectQuery = subjectQuery.eq('difficulty', config.difficulty);
               }
 
-              const { data: subjectQuestions, error: subjErr } = await subjectQuery.limit(Math.max(targetCount * 3, 120));
+              let { data: subjectQuestions, error: subjErr } = await subjectQuery.limit(Math.max(targetCount * 3, 120));
+
+              // Same-subject fallback if selected difficulty returned 0 questions
+              if (!subjErr && (!subjectQuestions || subjectQuestions.length === 0) && config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
+                const { data: fallbackSubjectQs, error: fbErr } = await supabase
+                  .from('questions')
+                  .select(QUESTION_SELECT_FIELDS)
+                  .eq('is_active', true)
+                  .in('subject_id', validSubUuids)
+                  .limit(Math.max(targetCount * 3, 120));
+                if (!fbErr && fallbackSubjectQs && fallbackSubjectQs.length > 0) {
+                  subjectQuestions = fallbackSubjectQs;
+                  warnings.push(`Specific ${config.difficulty} questions unavailable for ${canonical}; presenting balanced difficulty set.`);
+                }
+              }
 
               if (subjErr) {
                 warnings.push(`Supabase error fetching Topic Drill questions: ${subjErr.message}`);
@@ -525,13 +552,30 @@ export class QuestionFlowService {
               query = query.eq('difficulty', config.difficulty);
             }
 
-            // Speed test enforces exactly 20 questions
+            // Speed test enforces up to 20 questions, with same-subject fallback if difficulty filter is sparse
             const { data, error } = await query.limit(60);
 
             if (error) {
               warnings.push(`Supabase error fetching Speed Test questions: ${error.message}`);
             } else if (data && data.length > 0) {
               rawQuestions = data;
+            } else if (config.difficulty && config.difficulty !== 'mixed' && config.difficulty !== 'adaptive') {
+              let fallbackQuery = supabase
+                .from('questions')
+                .select(QUESTION_SELECT_FIELDS)
+                .eq('is_active', true);
+              if (subId !== 'all') {
+                const matchedIds = await resolveSubjectIdsByNameOrAlias(subId);
+                const validUuids = matchedIds.filter(isUUID);
+                if (validUuids.length > 0) {
+                  fallbackQuery = fallbackQuery.in('subject_id', validUuids);
+                }
+              }
+              const { data: fallbackData } = await fallbackQuery.limit(60);
+              if (fallbackData && fallbackData.length > 0) {
+                rawQuestions = fallbackData;
+                warnings.push(`Specific ${config.difficulty} speed test questions expanded within subject for a complete 20-question sprint.`);
+              }
             }
             break;
           }
@@ -867,9 +911,41 @@ export class QuestionFlowService {
         if (!q.subject_name && subjectsQueried.length > 0) {
           q.subject_name = subjectsQueried[0];
         }
+        // Guarantee clean string[] options even if raw options were object-shaped or null
+        if (!Array.isArray(q.options) || q.options.length === 0) {
+          const fallbackOpts = [q.raw?.option_a, q.raw?.option_b, q.raw?.option_c, q.raw?.option_d].filter(Boolean);
+          q.options = fallbackOpts.map((o: any) => typeof o === 'string' ? o : (o?.text || o?.value || o?.label || String(o || '')));
+        } else {
+          q.options = q.options.map((o: any) => typeof o === 'string' ? o : (o?.text || o?.value || o?.label || String(o || '')));
+        }
         // Strictly sanitize for rendering: strip non-serializable elements, React nodes, circular refs, and object subject_names
         return sanitizeQuestionForRendering(q);
       });
+
+      // Adaptive Difficulty Prioritization: adjust order based on student's recent accuracy
+      let adaptiveDifficultyOrder: string[] | null = null;
+      if (config.difficulty === 'adaptive') {
+        let recentAccPct = 55;
+        try {
+          if (config.userId) {
+            const { data: recentAns } = await supabase
+              .from('session_answers')
+              .select('is_correct')
+              .eq('user_id', config.userId)
+              .order('created_at', { ascending: false })
+              .limit(40);
+            if (recentAns && recentAns.length >= 5) {
+              const correctSum = recentAns.filter((a: any) => a.is_correct).length;
+              recentAccPct = Math.round((correctSum / recentAns.length) * 100);
+            }
+          }
+        } catch {}
+        adaptiveDifficultyOrder = recentAccPct >= 75
+          ? ['hard', 'medium', 'easy']
+          : recentAccPct < 50
+            ? ['easy', 'medium', 'hard']
+            : ['medium', 'hard', 'easy'];
+      }
       
       // Preserve Section A (prescribed novel / passage questions) at the front if present
       let finalQuestions = normalizedList;
@@ -879,6 +955,15 @@ export class QuestionFlowService {
         const novelSection = normalizedList.filter(q => q.book_title || q.passage);
         const standardSection = normalizedList.filter(q => !q.book_title && !q.passage);
         const shuffledStandard = standardSection.sort(() => Math.random() - 0.5);
+        if (adaptiveDifficultyOrder) {
+          shuffledStandard.sort((a, b) => {
+            const dA = String(a.difficulty || 'medium').toLowerCase();
+            const dB = String(b.difficulty || 'medium').toLowerCase();
+            const rankA = adaptiveDifficultyOrder!.indexOf(dA);
+            const rankB = adaptiveDifficultyOrder!.indexOf(dB);
+            return (rankA === -1 ? 1 : rankA) - (rankB === -1 ? 1 : rankB);
+          });
+        }
         finalQuestions = [...novelSection, ...shuffledStandard].slice(0, targetCount);
       }
 

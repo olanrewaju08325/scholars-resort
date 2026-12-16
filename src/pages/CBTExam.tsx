@@ -133,7 +133,12 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
   const hasWarnedFiveMinutes = useRef(false);
 
   // JAMB 8-Key Physical Layout & Network Resilience State
-  const [eightKeyMode, setEightKeyMode] = useState<boolean>(() => localStorage.getItem('jamb_8key_mode_enabled') !== 'false');
+  // Default ON for desktop keyboards (>=1024px); clean touch UI by default on phones/tablets unless toggled on
+  const [eightKeyMode, setEightKeyMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('jamb_8key_mode_enabled');
+    if (saved !== null) return saved === 'true';
+    return typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
+  });
   const [lastPressedKey, setLastPressedKey] = useState<string | null>(null);
   const [networkStatus, setNetworkStatus] = useState<'online' | 'slow' | 'offline'>(() => typeof navigator !== 'undefined' && navigator.onLine ? 'online' : 'offline');
   const [isLowBandwidthMode, setIsLowBandwidthMode] = useState<boolean>(() => localStorage.getItem('jamb_low_bandwidth_mode') === 'true');
@@ -987,12 +992,12 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
   }, [hasStarted, currentQuestionIdx, questions, handleSelectAnswer, handleDeselectAnswer, handleNext, handlePrev, soundEnabled, toggleFlag, eightKeyMode, confirmAction]);
 
   if (loading) {
-    return <div className="flex flex-col h-screen bg-background items-center justify-center font-display text-xl animate-pulse">Loading Official Exam Engine...</div>;
+    return <div className="flex flex-col min-h-[100dvh] bg-background items-center justify-center font-display text-lg sm:text-xl animate-pulse px-4 text-center">Loading Official Exam Engine...</div>;
   }
 
   if (questions.length === 0) {
     return (
-      <div className="flex flex-col h-screen bg-background items-center justify-center p-4 text-center">
+      <div className="flex flex-col min-h-[100dvh] bg-background items-center justify-center p-4 text-center">
         {ConfirmElement}
         <h2 className="text-2xl font-bold mb-4 font-display">No Questions Available</h2>
         <p className="text-muted-foreground mb-8">There are no active questions in the bank yet. Please ask an admin to add some.</p>
@@ -1003,7 +1008,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
 
   if (!hasStarted) {
     return (
-      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-6 w-full overflow-y-auto">
+      <div className="min-h-[100dvh] bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-6 w-full overflow-y-auto overflow-x-hidden">
         {ConfirmElement}
         <div className="bg-white dark:bg-card shadow-2xl rounded-xl border-t-8 border-green-600 max-w-4xl w-full p-4 sm:p-8 my-auto">
           <div className="flex flex-col sm:flex-row justify-between items-center sm:items-start border-b border-slate-200 dark:border-border pb-4 sm:pb-6 mb-4 sm:mb-6 gap-4 text-center sm:text-left">
@@ -1119,7 +1124,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
   const q = questions[currentQuestionIdx];
 
   return (
-    <div className="h-[100dvh] w-full bg-[#f4f7f6] dark:bg-background text-foreground flex flex-col overflow-hidden select-none">
+    <div className="min-h-[100dvh] lg:h-[100dvh] w-full overflow-x-hidden bg-[#f4f7f6] dark:bg-background text-foreground flex flex-col lg:overflow-hidden select-none">
       {ConfirmElement}
       <FocusLockOverlay
         isOpen={showFocusLockModal}
@@ -1137,20 +1142,20 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
       {/* Warning Overlay */}
       {showWarning && (
         <div className="fixed inset-0 z-50 bg-red-600 flex flex-col items-center justify-center text-white p-6 text-center animate-in fade-in">
-          <AlertTriangle className="w-24 h-24 mb-6" />
-          <h1 className="text-4xl font-bold mb-4 font-display">WARNING! ({warnings}/3)</h1>
-          <p className="text-xl max-w-2xl mb-8">
+          <AlertTriangle className="w-20 h-20 sm:w-24 sm:h-24 mb-5" />
+          <h1 className="text-3xl sm:text-4xl font-bold mb-3 font-display">WARNING! ({warnings}/3)</h1>
+          <p className="text-base sm:text-xl max-w-2xl mb-7">
             You have left the exam tab. This is a violation of exam rules. 
             If you do this {3 - warnings} more time{3 - warnings !== 1 ? 's' : ''}, your exam will be automatically submitted and marked as compromised.
           </p>
-          <Button size="lg" variant="outline" className="bg-transparent border-white text-white hover:bg-white/20 h-14 px-10 text-lg" onClick={() => setShowWarning(false)}>
+          <Button size="lg" variant="outline" className="bg-transparent border-white text-white hover:bg-white/20 min-h-[48px] px-8 text-base" onClick={() => setShowWarning(false)}>
             Return to Exam
           </Button>
         </div>
       )}
 
-      {/* Header - Classic JAMB style with modern touches */}
-      <header className={`transition-all duration-300 bg-white dark:bg-card border-b border-slate-200 dark:border-border flex items-center justify-between px-3 md:px-6 shadow-xs flex-shrink-0 ${focusMode ? 'h-14 md:h-16 bg-slate-900 text-white border-slate-800' : 'h-16 md:h-20'}`}>
+      {/* Header — Compact 3-zone bar on iPhone/Tablet portrait & landscape, full console on Desktop */}
+      <header className={`sticky top-0 z-30 transition-all duration-300 bg-white dark:bg-card border-b border-slate-200 dark:border-border flex items-center justify-between px-2.5 sm:px-5 shadow-xs flex-shrink-0 gap-2 ${focusMode ? 'h-13 sm:h-15 bg-slate-900 text-white border-slate-800' : 'h-13 sm:h-16 md:h-18'}`}>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">
           <div className={`w-8 h-8 md:w-12 md:h-12 rounded-lg flex items-center justify-center font-bold text-sm md:text-xl shrink-0 ${focusMode ? 'bg-purple-600 text-white' : 'bg-green-600 text-white'}`}>
             {focusMode ? <Eye className="w-4 h-4 md:w-5 md:h-5" /> : 'SR'}
@@ -1305,12 +1310,12 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             <span className="hidden md:inline">{isCapturingSnapshot ? 'Saving...' : 'Snapshot'}</span>
           </Button>
 
-          {/* Cancel / Exit Exam Button */}
+            {/* Cancel / Exit Exam Button */}
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setShowExitConfirmModal(true)}
-            className="min-h-[40px] min-w-[40px] sm:h-9 px-2 sm:px-2.5 text-xs text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
+            className="min-h-[40px] min-w-[40px] px-2 text-xs text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
             title="Exit or Cancel Exam"
             aria-label="Exit Exam"
           >
@@ -1318,74 +1323,45 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             <span className="hidden md:inline ml-1">Exit</span>
           </Button>
 
-          <div className="flex flex-col items-end pl-1 sm:pl-2 gap-1">
+          <div className="flex flex-col items-end pl-0.5 sm:pl-2 gap-0.5">
             {getPaceStatus() && (
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border leading-none ${getPaceStatus()?.colorClass}`}>
+              <span className={`hidden sm:inline-block text-[10px] font-bold px-1.5 py-0.5 rounded border leading-none ${getPaceStatus()?.colorClass}`}>
                 {getPaceStatus()?.label}
               </span>
-            )}
-            {!focusMode && (
-              <span className="hidden sm:inline text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-0.5">Time Left</span>
             )}
             <motion.div 
               animate={timeLeft <= 300 ? { scale: [1, 1.05, 1], opacity: [1, 0.7, 1] } : {}}
               transition={timeLeft <= 300 ? { duration: 1, repeat: Infinity, ease: "easeInOut" } : {}}
-              className={`flex items-center gap-1 md:gap-1.5 text-sm sm:text-lg md:text-2xl font-display font-bold px-2 py-0.5 sm:py-1 rounded-lg ${
+              className={`flex items-center gap-1 md:gap-1.5 text-xs sm:text-base md:text-xl font-display font-bold px-2 py-1 rounded-lg tabular-nums ${
                 timeLeft <= 300 
                   ? 'bg-red-500/10 text-red-600 border border-red-500/30' 
                   : focusMode ? 'bg-purple-950/80 text-purple-300 border border-purple-700' : getTimeColorClass()
               }`}
             >
-              <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 md:w-5 md:h-5" />
-              <span className="font-mono tracking-tighter">{formatTime(timeLeft)}</span>
+              <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <span className="font-mono tracking-tight">{formatTime(timeLeft)}</span>
             </motion.div>
           </div>
         </div>
       </header>
       
       {showCalculator && (
-        <div className="fixed top-16 sm:top-24 right-3 sm:right-10 z-50 animate-in slide-in-from-top-4">
+        <div className="fixed inset-x-0 top-14 sm:inset-x-auto sm:top-20 sm:right-6 z-50 flex justify-center sm:block px-3 sm:px-0 animate-in slide-in-from-top-4">
           <JambCalculator onClose={() => setShowCalculator(false)} />
         </div>
       )}
 
-      {showScratchpad && (
-        <div className="fixed top-20 sm:top-28 right-3 sm:right-20 z-50 w-72 sm:w-80 bg-slate-900 border border-slate-700/60 rounded-xl shadow-2xl p-4 animate-in slide-in-from-top-4 text-slate-100">
-          <div className="flex justify-between items-center pb-2 border-b border-slate-800 mb-3">
-            <span className="font-bold text-[10px] tracking-wider uppercase text-amber-400 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-              JAMB Brain-Dump Pad
-            </span>
-            <button 
-              onClick={() => setShowScratchpad(false)}
-              className="text-slate-400 hover:text-slate-200 text-xs font-bold px-1.5 py-0.5 rounded hover:bg-slate-800"
-            >
-              Close
-            </button>
-          </div>
-          <textarea
-            value={scratchpadText}
-            onChange={(e) => setScratchpadText(e.target.value)}
-            placeholder="Type your notes, formulas, calculations, or novel character maps here... (Auto-saves instantly)"
-            className="w-full h-44 bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500/50 resize-none font-mono placeholder:text-slate-600"
-          />
-          <div className="text-[10px] text-slate-500 text-right mt-1.5">
-            Saves to browser memory
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden relative">
+      {/* Main Content Area — fluid scrolling on mobile portrait/landscape, split locked panel on desktop */}
+      <div className="flex-1 flex flex-col lg:flex-row lg:overflow-hidden relative min-w-0">
         
         {/* Left Side: Question Area */}
         <div 
           {...swipeHandlers}
-          className="flex-1 flex flex-col relative bg-card text-card-foreground m-1.5 sm:m-2 md:m-4 lg:mr-0 rounded-xl shadow-xs border border-border min-h-0 touch-pan-y"
+          className="flex-1 flex flex-col relative bg-card text-card-foreground m-1.5 sm:m-3 md:m-4 lg:mr-0 rounded-xl shadow-xs border border-border min-h-0 min-w-0 touch-pan-y"
         >
           <ErrorBoundary isComponentLevel resetLabel="Reset Corrupted Session">
             {/* Real JAMB Sticky One-Tap Subject Switcher Tabs */}
-            <div className="sticky top-0 z-20 bg-slate-900/95 dark:bg-slate-950/95 backdrop-blur-md px-2 sm:px-3 py-1.5 sm:py-2 flex items-center gap-1.5 sm:gap-2 overflow-x-auto rounded-t-xl hide-scrollbar border-b border-slate-800 shadow-sm">
+            <div className="sticky top-13 sm:top-0 z-20 bg-slate-900/95 dark:bg-slate-950/95 backdrop-blur-md px-2 sm:px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto rounded-t-xl hide-scrollbar border-b border-slate-800 shadow-sm shrink-0">
               {examSubjectsList.map((subjItem, idx) => {
                 const subjName = typeof subjItem === 'object' ? (subjItem as any)?.name || 'Subject' : String(subjItem || '');
                 const activeQSubject = typeof q?.subject_name === 'object' ? q?.subject_name?.name : q?.subject_name;
@@ -1437,36 +1413,23 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
               })}
             </div>
 
-          {/* Mobile Swipe Navigation Helper */}
-          <div className="px-3 py-1.5 bg-muted/20 border-b border-border/50 text-[11px] text-muted-foreground flex items-center justify-between sm:hidden select-none">
-            <span className="flex items-center gap-1 font-medium">
-              <Sparkles className="w-3.5 h-3.5 text-primary" /> Swipe ⟵ / ⟶ to switch questions
-            </span>
-            <button 
-              onClick={() => setShowNavDrawer(true)}
-              className="text-primary font-bold hover:underline flex items-center gap-0.5"
-            >
-              Open Grid <ChevronRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          <div className="p-3 md:p-4 border-b border-border flex flex-wrap justify-between items-center bg-muted/30 gap-2">
-            <div className="flex items-center gap-2 md:gap-3 flex-wrap">
-               <span className="px-2.5 py-1 bg-primary/10 text-primary rounded-md font-bold text-xs md:text-sm border border-primary/20">
-                 Question {currentQuestionIdx + 1} of {questions.length}
+          <div className="px-3 py-2 sm:p-3.5 border-b border-border flex flex-wrap justify-between items-center bg-muted/30 gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap">
+               <span className="px-2 py-1 bg-primary/10 text-primary rounded-md font-bold text-xs border border-primary/20 tabular-nums">
+                 Q {currentQuestionIdx + 1}/{questions.length}
                </span>
                
-               {/* Dynamic JAMB 40s Rule Pacer Badge */}
-               <span className={`px-2.5 py-1 rounded-md text-[11px] md:text-xs font-bold transition-colors ${getQuestionPaceColor(timeSpentOnQuestions[q?.id] || 0)}`}>
+               {/* Dynamic JAMB 40s Rule Pacer Badge — compact on phones */}
+               <span className={`hidden xs:inline-block px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors tabular-nums ${getQuestionPaceColor(timeSpentOnQuestions[q?.id] || 0)}`}>
                  {getQuestionPaceLabel(timeSpentOnQuestions[q?.id] || 0)}
                </span>
 
-               <span className="px-2 py-1 bg-muted text-muted-foreground rounded text-[10px] md:text-xs font-bold uppercase">
+               <span className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[10px] sm:text-xs font-bold uppercase truncate max-w-[140px]">
                  {extractSafeSubjectName(q?.subject_name) || 'Subject'}
                </span>
                {q?.is_ai_generated && (
-                 <span className="px-2 py-0.5 bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 rounded text-[9px] md:text-[10px] font-bold uppercase flex items-center gap-1">
-                   <Sparkles className="w-2.5 h-2.5" /> AI Prediction
+                 <span className="px-2 py-0.5 bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 rounded text-[10px] font-bold uppercase flex items-center gap-1">
+                   <Sparkles className="w-2.5 h-2.5" /> AI
                  </span>
                )}
                <button 
@@ -1476,25 +1439,22 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
                  <Grid3X3 className="w-3 h-3" /> Jump
                </button>
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <Button variant="outline" size="sm" onClick={() => setShowCalculator(!showCalculator)} className="md:hidden min-h-[40px] px-2.5 text-xs gap-1">
-                <Calculator className="w-3.5 h-3.5" aria-hidden="true" /> Calc
-              </Button>
+            <div className="flex items-center gap-1.5">
               <Button 
                 variant="outline" 
                 size="sm" 
                 onClick={toggleFlag}
                 aria-pressed={!!flagged[currentQuestionIdx]}
-                className={`min-h-[40px] px-2.5 text-xs ${flagged[currentQuestionIdx] ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/40 font-bold" : ""}`}
+                className={`min-h-[38px] sm:min-h-[40px] px-2.5 text-xs ${flagged[currentQuestionIdx] ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/40 font-bold" : ""}`}
               >
-                <Flag className={`w-3.5 h-3.5 mr-1 ${flagged[currentQuestionIdx] ? "fill-current" : ""}`} aria-hidden="true" />
-                {flagged[currentQuestionIdx] ? 'Flagged' : 'Flag'}
+                <Flag className={`w-3.5 h-3.5 sm:mr-1 ${flagged[currentQuestionIdx] ? "fill-current" : ""}`} aria-hidden="true" />
+                <span className="hidden xs:inline ml-1 sm:ml-0">{flagged[currentQuestionIdx] ? 'Flagged' : 'Flag'}</span>
               </Button>
               <Button 
                 variant="outline" 
                 size="sm" 
                 onClick={() => setShowQuestionReportModal(true)} 
-                className="min-h-[40px] px-2.5 text-xs text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 gap-1"
+                className="min-h-[38px] sm:min-h-[40px] px-2.5 text-xs text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 gap-1"
                 title="Report typo or error directly to admins"
                 aria-label="Report question error"
               >
@@ -1509,7 +1469,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             initial={{ opacity: 0, x: swipeDirection === 'left' ? 16 : swipeDirection === 'right' ? -16 : 0 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.18, ease: "easeOut" }}
-            className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6"
+            className="flex-1 lg:overflow-y-auto p-3.5 sm:p-6 md:p-8 space-y-5 min-w-0"
           >
             <div className="cbt-question-content text-base md:text-xl leading-relaxed font-medium text-foreground space-y-4">
               {(q.book_title || q.passage || (q as any).passage_text) && (
@@ -1619,12 +1579,12 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
 
           {/* Official JAMB 8-Key Physical Console Bar */}
           {eightKeyMode && (
-            <div className="px-2.5 sm:px-3 py-2 bg-slate-950/95 dark:bg-slate-900/95 border-t border-slate-800 text-slate-200 select-none">
+            <div className="px-2.5 sm:px-3 py-2 bg-slate-950/95 dark:bg-slate-900/95 border-t border-slate-800 text-slate-200 select-none shrink-0">
               <div className="flex items-center justify-between mb-1.5 text-[10px] text-slate-400">
                 <span className="flex items-center gap-1.5 font-bold text-emerald-400 uppercase tracking-wider">
                   <Keyboard className="w-3.5 h-3.5" /> Official JAMB 8-Key Console
                 </span>
-                <span className="text-[10px] text-slate-400 font-medium">
+                <span className="hidden sm:inline text-[10px] text-slate-400 font-medium">
                   Keyboard: <span className="font-mono text-emerald-300 font-bold">A, B, C, D, P, N, S, R</span>
                 </span>
               </div>
@@ -1670,7 +1630,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             </div>
           )}
 
-          <div className="p-2.5 sm:p-3 md:p-4 border-t border-border bg-muted/30 rounded-b-xl flex justify-between items-center gap-2 pb-safe">
+          <div className="sticky bottom-0 z-20 lg:static p-2 sm:p-3 md:p-4 border-t border-border bg-card/95 backdrop-blur-md rounded-b-xl flex justify-between items-center gap-1.5 sm:gap-2 pb-safe shrink-0">
             <Button 
               variant="outline" 
               onClick={handlePrev} 
@@ -1838,32 +1798,28 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
         onSubmitExam={() => submitExam()}
       />
 
-      {/* Floating Scratchpad */}
+      {/* Responsive Brain-Dump Scratchpad (Centered sheet on Phone portrait/landscape, right-docked on Tablet/Desktop) */}
       {showScratchpad && (
-        <motion.div 
-          drag
-          dragMomentum={false}
-          initial={{ opacity: 0, scale: 0.9, x: 20, y: 100 }}
-          animate={{ opacity: 1, scale: 1, x: 20, y: 100 }}
-          exit={{ opacity: 0, scale: 0.9 }}
-          className="fixed z-50 w-72 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xl flex flex-col overflow-hidden"
-          style={{ touchAction: "none" }}
-        >
-          <div className="bg-slate-100 dark:bg-slate-800 p-2 flex justify-between items-center cursor-move border-b border-slate-200 dark:border-slate-700">
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-2">
-              <Edit3 className="w-3.5 h-3.5" /> Scratchpad
+        <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:top-20 sm:right-6 z-50 sm:w-80 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-top-4">
+          <div className="bg-slate-100 dark:bg-slate-800 px-3 py-2.5 flex justify-between items-center border-b border-slate-200 dark:border-slate-700">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+              <Edit3 className="w-3.5 h-3.5 text-amber-500" /> Exam Scratchpad
             </span>
-            <button onClick={() => setShowScratchpad(false)} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">
-              <EyeOff className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setShowScratchpad(false)}
+              className="text-xs font-bold text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white px-2 py-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700"
+            >
+              Close
             </button>
           </div>
           <textarea
             value={scratchpadText}
             onChange={(e) => setScratchpadText(e.target.value)}
-            className="w-full h-48 p-3 text-sm bg-transparent resize-none focus:outline-none focus:ring-0 text-slate-800 dark:text-slate-200"
-            placeholder="Type your calculations, formulas, or rough notes here..."
+            className="w-full h-40 sm:h-48 p-3 text-xs sm:text-sm bg-transparent resize-none focus:outline-none focus:ring-0 text-slate-800 dark:text-slate-200 font-mono"
+            placeholder="Type your calculations, formulas, or rough notes here... (Auto-saves)"
           />
-        </motion.div>
+        </div>
       )}
 
       {/* CBT Shortcuts Cheat Sheet Modal */}

@@ -47,6 +47,16 @@ const getNormalizedCorrectAnswer = (q: any): string => {
   return '';
 };
 
+const getNormalizedOptions = (q: any): string[] => {
+  if (!q) return [];
+  const raw = Array.isArray(q.options) && q.options.length > 0
+    ? q.options
+    : [q.option_a, q.option_b, q.option_c, q.option_d].filter(Boolean);
+  return raw.map((opt: any) =>
+    typeof opt === 'string' ? opt : (opt?.text || opt?.value || opt?.label || String(opt || ''))
+  );
+};
+
 const PracticeSession = () => {
   const { state } = useLocation();
   const navigate = useNavigate();
@@ -96,6 +106,8 @@ const PracticeSession = () => {
   const [timeSpent, setTimeSpent] = useState(0); // per question
   const [totalTime, setTotalTime] = useState(0);
   const [timeRemaining, setTimeRemaining] = useState<number | null>(null); // For Time Management Mode
+  const [rapidCountdown, setRapidCountdown] = useState<number | null>(null);
+  const [rapidAutoPaused, setRapidAutoPaused] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Focus Lock Anti-Cheat Hook
@@ -144,13 +156,14 @@ const PracticeSession = () => {
 
   // Next & Prev Question Navigation
   const handleNext = useCallback(async (forceFinish = false) => {
+    setRapidCountdown(null);
     if (currentIndex < questions.length - 1 && !forceFinish) {
       setSwipeDirection('left');
 
       setCurrentIndex(c => c + 1);
       setAiExplanation(null);
       setTimeSpent(0);
-      if (state?.isTimeManagementMode) setTimeRemaining(40);
+      if (state?.isTimeManagementMode && state?.mode !== 'speed') setTimeRemaining(40);
       // For state?.mode === 'speed', we DO NOT reset the global timer.
 
     } else {
@@ -348,6 +361,7 @@ const PracticeSession = () => {
   }, [currentIndex, questions, sessionId, score, profile, totalTime, state, answersMap, navigate]);
 
   const handlePrev = useCallback(() => {
+    setRapidCountdown(null);
     if (currentIndex > 0) {
       setSwipeDirection('right');
       setCurrentIndex(c => c - 1);
@@ -491,10 +505,10 @@ const PracticeSession = () => {
       setLoading(false);
 
 
-      if (state.isTimeManagementMode) {
-        setTimeRemaining(40); // 40 seconds per question
-      } else if (state.mode === 'speed') {
+      if (state.mode === 'speed') {
         setTimeRemaining(600); // 10 minutes global timer
+      } else if (state.isTimeManagementMode) {
+        setTimeRemaining(40); // 40 seconds per question
       }
 
     };
@@ -502,36 +516,68 @@ const PracticeSession = () => {
     initPractice();
   }, [state, profile, navigate]);
 
-  // Timer Effect
+  const handleNextRef = useRef(handleNext);
+  useEffect(() => { handleNextRef.current = handleNext; }, [handleNext]);
+
+  const handleTimeUp = useCallback(() => {
+    if (!currentQ || answersMap[currentQ.id]) return;
+    setAnswersMap(prev => ({ ...prev, [currentQ.id]: '__TIME_UP__' }));
+    setCorrectAnswersMap(prev => ({ ...prev, [currentQ.id]: false }));
+    triggerAIExplanation(false, '__TIME_UP__');
+  }, [currentQ, answersMap]);
+
+  const handleTimeUpRef = useRef(handleTimeUp);
+  useEffect(() => { handleTimeUpRef.current = handleTimeUp; }, [handleTimeUp]);
+
+  // Timer Effect — stable interval (does not recreate every second)
   useEffect(() => {
-    if (loading || isPaused || isAnswered || questions.length === 0) return;
+    const isGlobalSpeed = state?.mode === 'speed';
+    if (loading || isPaused || questions.length === 0) return;
+    if (!isGlobalSpeed && isAnswered) return;
 
     timerRef.current = setInterval(() => {
-      setTimeSpent(prev => prev + 1);
+      if (!isAnswered) {
+        setTimeSpent(prev => prev + 1);
+      }
       setTotalTime(prev => prev + 1);
-      
 
-      if ((state?.isTimeManagementMode || state?.mode === 'speed') && timeRemaining !== null) {
+      if (state?.isTimeManagementMode || isGlobalSpeed) {
         setTimeRemaining(prev => {
-          if (prev && prev <= 1) {
-            if (state?.mode === 'speed') {
-               // Global time up! Force submission
-               handleNext(true); // force finish
+          if (prev === null) return null;
+          if (prev <= 1) {
+            if (isGlobalSpeed) {
+              handleNextRef.current(true);
             } else {
-               handleTimeUp();
+              handleTimeUpRef.current();
             }
             return 0;
           }
-          return prev ? prev - 1 : 0;
+          return prev - 1;
         });
       }
-
     }, 1000);
 
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [loading, isPaused, isAnswered, timeRemaining, state?.isTimeManagementMode]);
+  }, [loading, isPaused, isAnswered, questions.length, state?.isTimeManagementMode, state?.mode]);
+
+  // Rapid Fire Auto-Advance Countdown
+  useEffect(() => {
+    if (state?.learningStyle !== 'rapid' || !isAnswered || isPaused || rapidAutoPaused) {
+      return;
+    }
+    if (rapidCountdown === null) return;
+    if (rapidCountdown <= 0) {
+      setRapidCountdown(null);
+      handleNextRef.current(false);
+      return;
+    }
+    const t = setTimeout(() => {
+      setRapidCountdown(prev => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [state?.learningStyle, isAnswered, isPaused, rapidAutoPaused, rapidCountdown]);
 
   // Save state on pause
   useEffect(() => {
@@ -547,13 +593,6 @@ const PracticeSession = () => {
       }));
     }
   }, [currentIndex, score, isPaused, totalTime, answersMap, correctAnswersMap]);
-
-  const handleTimeUp = () => {
-    if (!currentQ || answersMap[currentQ.id]) return;
-    setAnswersMap(prev => ({ ...prev, [currentQ.id]: '__TIME_UP__' }));
-    setCorrectAnswersMap(prev => ({ ...prev, [currentQ.id]: false }));
-    triggerAIExplanation(false, '__TIME_UP__');
-  };
 
   const handleSelect = async (option: string) => {
     if (!currentQ || answersMap[currentQ.id]) return;
@@ -606,6 +645,11 @@ const PracticeSession = () => {
     
     setCorrectAnswersMap(prev => ({ ...prev, [currentQ.id]: isCorrect }));
     if (isCorrect) setScore(s => s + 1);
+
+    // Trigger rapid-fire 3-second countdown when Rapid Fire mode is active
+    if (state?.learningStyle === 'rapid' && !rapidAutoPaused) {
+      setRapidCountdown(3);
+    }
 
     // Save answer to DB (optimistic local save, authoritative final score will be recalculated on submit anyway)
     if (sessionId && isUUID(sessionId)) {
@@ -673,9 +717,7 @@ const PracticeSession = () => {
       const key = e.key.toUpperCase();
       if (!currentQ) return;
 
-      const opts: any[] = Array.isArray(currentQ.options) && currentQ.options.length > 0 
-        ? currentQ.options 
-        : [currentQ.option_a, currentQ.option_b, currentQ.option_c, currentQ.option_d].filter(Boolean);
+      const opts = getNormalizedOptions(currentQ);
 
       if (['A', 'B', 'C', 'D'].includes(key)) {
         const idx = key.charCodeAt(0) - 65;
@@ -815,7 +857,7 @@ D) ...
   );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col select-none">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-background text-foreground flex flex-col select-none">
       <FocusLockOverlay
         isOpen={showFocusLockModal}
         warnings={focusLockWarnings}
@@ -828,73 +870,65 @@ D) ...
           }
         }}
       />
-      <header className="h-16 border-b border-border bg-card flex items-center justify-between px-3 md:px-8 shadow-sm relative z-20 gap-2">
-        <div className="font-display font-bold md:text-lg flex items-center gap-2 md:gap-3">
-          <span className="hidden md:inline">Practice Mode</span>
-          <span className="text-primary font-bold text-xs md:text-sm bg-primary/10 px-2 py-1 rounded-md uppercase tracking-wider">
-            {state?.learningStyle || 'Standard'}
-          </span>
+      {/* Compact 3-Zone Responsive Header — Fits iPhone 375px portrait, landscape, tablet & desktop cleanly */}
+      <header className="sticky top-0 z-30 h-13 sm:h-15 border-b border-border bg-card/95 backdrop-blur-md flex items-center justify-between px-3 sm:px-6 shadow-xs gap-2 shrink-0">
+        <div className="font-display font-bold flex items-center gap-1.5 sm:gap-2.5 min-w-0">
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setShowNavDrawer(true)}
-            className="h-8 px-2 text-xs font-bold text-primary hover:bg-primary/10 flex items-center gap-1 border border-primary/20 rounded-lg"
+            className="min-h-[40px] px-2.5 text-xs font-bold text-primary hover:bg-primary/10 flex items-center gap-1.5 border border-primary/20 rounded-xl shrink-0 tabular-nums"
           >
-            <Grid3X3 className="w-3.5 h-3.5" />
+            <Grid3X3 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Q{counterState.currentQuestionNumber}/{counterState.totalActiveQuestions}</span>
           </Button>
-          <div className="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-            <span>Score:</span>
+          <span className="hidden sm:inline-flex text-primary font-bold text-xs bg-primary/10 px-2 py-1 rounded-md uppercase tracking-wider truncate max-w-[140px]">
+            {state?.learningStyle || 'Standard'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 tabular-nums">
+            <span className="hidden xs:inline">Score:</span>
             <span>{counterState.correctCount}/{counterState.totalActiveQuestions}</span>
           </div>
-          <div className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-            <span>Answered:</span>
-            <span>{counterState.answeredCount}/{counterState.totalActiveQuestions}</span>
-          </div>
-        </div>
-        
-        <div className="flex items-center gap-2 md:gap-3">
 
           {(state?.isTimeManagementMode || state?.mode === 'speed') && (
-             <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono font-bold text-xs md:text-sm ${
-               (timeRemaining || 0) <= 60 && state?.mode === 'speed' ? 'bg-red-500/10 text-red-500 border-red-500/30 animate-pulse' : 
-               (timeRemaining || 0) <= 10 && state?.isTimeManagementMode ? 'bg-red-500/10 text-red-500 border-red-500/30 animate-pulse' : 'bg-muted border-border'
-             }`}>
-               <Clock className="w-3.5 h-3.5" /> 
-               {state?.mode === 'speed' ? `${Math.floor((timeRemaining || 0) / 60).toString().padStart(2, '0')}:${((timeRemaining || 0) % 60).toString().padStart(2, '0')}` : `00:${timeRemaining?.toString().padStart(2, '0')}`}
-             </div>
+            <div className={`flex items-center gap-1 px-2 py-1 rounded-lg border font-mono font-bold text-xs sm:text-sm tabular-nums ${
+              (timeRemaining || 0) <= 60 && state?.mode === 'speed' ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30 animate-pulse' : 
+              (timeRemaining || 0) <= 10 && state?.isTimeManagementMode ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30 animate-pulse' : 'bg-muted border-border'
+            }`}>
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" /> 
+              {state?.mode === 'speed' ? `${Math.floor((timeRemaining || 0) / 60).toString().padStart(2, '0')}:${((timeRemaining || 0) % 60).toString().padStart(2, '0')}` : `00:${(timeRemaining ?? 0).toString().padStart(2, '0')}`}
+            </div>
           )}
-
 
           <Button
             variant="outline"
             size="sm"
-            onClick={handleTakeSnapshot}
-            disabled={isCapturingSnapshot}
-            className="h-9 text-xs font-semibold gap-1.5 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/30"
-            title="Take snapshot for diagnostics"
+            onClick={() => setIsPaused(!isPaused)}
+            className="min-h-[40px] min-w-[40px] px-2.5 text-xs rounded-xl"
+            aria-label={isPaused ? 'Resume practice' : 'Pause practice'}
           >
-            <Camera className={`w-3.5 h-3.5 ${isCapturingSnapshot ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Snapshot</span>
-          </Button>
-          
-          <Button variant="outline" size="sm" onClick={() => setShowNavDrawer(true)} className="hidden sm:flex h-9 text-xs font-semibold gap-1.5">
-            <Grid3X3 className="w-3.5 h-3.5 text-primary" /> Navigator
-          </Button>
-
-          <Button variant="outline" size="sm" onClick={() => setIsPaused(!isPaused)} className="h-9 text-xs">
-            {isPaused ? <PlayCircle className="w-4 h-4 mr-1.5" /> : <PauseCircle className="w-4 h-4 mr-1.5" />}
+            {isPaused ? <PlayCircle className="w-4 h-4 sm:mr-1" /> : <PauseCircle className="w-4 h-4 sm:mr-1" />}
             <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
           </Button>
 
-          <Button variant="ghost" size="icon" onClick={() => setShowExitConfirm(true)} title="Exit Session" className="text-muted-foreground hover:text-red-500 h-9 w-9">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setShowExitConfirm(true)}
+            title="Exit Session"
+            aria-label="Exit Session"
+            className="text-muted-foreground hover:text-rose-500 min-h-[40px] min-w-[40px] rounded-xl"
+          >
             <X className="w-5 h-5" />
           </Button>
         </div>
       </header>
 
       {/* Real-time Session Progress Bar */}
-      <div className="w-full bg-muted/60 h-1.5 relative overflow-hidden shrink-0">
+      <div className="w-full bg-muted/60 h-1 relative overflow-hidden shrink-0">
         <div 
           className="h-full bg-gradient-to-r from-primary via-emerald-500 to-teal-400 transition-all duration-300 ease-out" 
           style={{ width: `${counterState.progressPercentage}%` }}
@@ -922,7 +956,7 @@ D) ...
             <div className="flex flex-col gap-2.5">
               <Button 
                 onClick={() => setShowExitConfirm(false)}
-                className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11 rounded-xl"
+                className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold min-h-[44px] rounded-xl"
               >
                 <PlayCircle className="w-4 h-4 mr-2" /> Resume Practice
               </Button>
@@ -934,7 +968,7 @@ D) ...
                     setShowExitConfirm(false);
                     handleNext(true); // force finish & save
                   }}
-                  className="w-full border-border hover:bg-muted font-medium h-10 rounded-xl"
+                  className="w-full border-border hover:bg-muted font-medium min-h-[44px] rounded-xl"
                 >
                   <Save className="w-4 h-4 mr-2 text-emerald-500" /> Save Progress & View Results
                 </Button>
@@ -948,7 +982,7 @@ D) ...
                   await abandonCurrentExam(sessionId || undefined, false);
                   navigate('/practice');
                 }}
-                className="w-full text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 font-medium h-10 rounded-xl"
+                className="w-full text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 font-medium min-h-[44px] rounded-xl"
               >
                 <LogOut className="w-4 h-4 mr-2" /> Discard & Exit to Practice Hub
               </Button>
@@ -958,68 +992,63 @@ D) ...
       )}
 
       {isPaused && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex flex-col items-center justify-center">
-          <PauseCircle className="w-20 h-20 text-primary mb-6 animate-pulse" />
-          <h2 className="text-3xl font-display font-bold mb-2">Session Paused</h2>
-          <p className="text-muted-foreground mb-8">Your progress is safely saved locally.</p>
-          <Button size="lg" className="h-14 px-10 text-lg shadow-premium rounded-xl" onClick={() => setIsPaused(false)}>
+        <div className="fixed inset-0 z-50 bg-background/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+          <PauseCircle className="w-16 h-16 sm:w-20 sm:h-20 text-primary mb-5 animate-pulse" />
+          <h2 className="text-2xl sm:text-3xl font-display font-bold mb-2">Session Paused</h2>
+          <p className="text-sm sm:text-base text-muted-foreground mb-7">Your progress is safely saved locally.</p>
+          <Button size="lg" className="min-h-[48px] px-8 text-base shadow-premium rounded-xl" onClick={() => setIsPaused(false)}>
             Resume Practice <PlayCircle className="w-5 h-5 ml-2" />
           </Button>
         </div>
       )}
 
-      <main className="flex-1 p-3 md:p-8 max-w-4xl mx-auto w-full flex flex-col relative z-10">
-        {/* Mobile Swipe Gesture Helper */}
-        <div className="mb-2 px-3 py-1.5 bg-muted/30 rounded-xl border border-border/50 text-[11px] text-muted-foreground flex items-center justify-between sm:hidden select-none">
-          <span className="flex items-center gap-1 font-medium">
-            <Sparkles className="w-3.5 h-3.5 text-primary" /> Swipe ⟵ / ⟶ to switch questions
-          </span>
-          <button 
-            onClick={() => setShowNavDrawer(true)}
-            className="text-primary font-bold hover:underline flex items-center gap-0.5"
-          >
-            Grid ({answeredCount}/{questions.length}) <ChevronRight className="w-3 h-3" />
-          </button>
-        </div>
-
+      <main className="flex-1 p-2.5 sm:p-5 md:p-8 max-w-4xl mx-auto w-full flex flex-col relative z-10 min-w-0">
         <Card 
           {...swipeHandlers}
-          className="flex-1 mb-4 md:mb-6 border-border shadow-sm bg-card transition-all duration-300 touch-pan-y"
+          className="flex-1 mb-3 border-border shadow-sm bg-card transition-all duration-300 touch-pan-y min-w-0"
         >
-          <CardContent className="p-4 sm:p-6 md:p-10">
-            <div className="flex justify-between items-center mb-6 pb-3 border-b border-border/40">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-bold text-xs border border-primary/20">
-                  Question {currentIndex + 1} of {questions.length}
+          <CardContent className="p-3.5 sm:p-6 md:p-8">
+            <div className="flex flex-wrap justify-between items-center mb-4 sm:mb-6 pb-3 border-b border-border/40 gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-bold text-xs border border-primary/20 tabular-nums">
+                  Q {currentIndex + 1} / {questions.length}
                 </span>
-                <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
-                  {state?.isTimeManagementMode && timeRemaining !== null ? (
+                <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5 tabular-nums">
+                  {state?.mode === 'speed' && timeRemaining !== null ? (
                     <span className="text-amber-600 dark:text-amber-400 font-mono font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                      Countdown: {Math.floor(timeRemaining / 60)}m {timeRemaining % 60}s
+                      Sprint: {Math.floor(timeRemaining / 60)}m {timeRemaining % 60}s
+                    </span>
+                  ) : state?.isTimeManagementMode && timeRemaining !== null ? (
+                    <span className="text-amber-600 dark:text-amber-400 font-mono font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                      {Math.floor(timeRemaining / 60)}m {timeRemaining % 60}s left
                     </span>
                   ) : (
                     <span className="text-emerald-600 dark:text-emerald-400 font-medium bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                      Untimed Study ({timeSpent}s)
+                      Study ({timeSpent}s)
                     </span>
                   )}
                 </span>
               </div>
 
               <div className="flex items-center gap-1">
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  onClick={() => setShowNavDrawer(true)}
-                  className="h-8 px-2 text-xs font-bold text-primary hover:bg-primary/10 gap-1"
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleTakeSnapshot}
+                  disabled={isCapturingSnapshot}
+                  className="min-h-[40px] px-2 text-xs font-semibold gap-1 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10"
+                  title="Save question snapshot"
+                  aria-label="Save question snapshot"
                 >
-                  <Grid3X3 className="w-3.5 h-3.5" /> Jump
+                  <Camera className={`w-3.5 h-3.5 ${isCapturingSnapshot ? 'animate-spin' : ''}`} />
+                  <span className="hidden md:inline">Snapshot</span>
                 </Button>
 
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => setFlagged(prev => ({ ...prev, [currentIndex]: !prev[currentIndex] }))}
-                  className={flagged[currentIndex] ? "text-purple-600 dark:text-purple-400 h-8 px-2 text-xs font-bold gap-1 bg-purple-500/10" : "text-muted-foreground hover:text-purple-600 h-8 px-2 text-xs font-semibold gap-1"}
+                  className={flagged[currentIndex] ? "text-purple-600 dark:text-purple-400 min-h-[40px] px-2 text-xs font-bold gap-1 bg-purple-500/10" : "text-muted-foreground hover:text-purple-600 min-h-[40px] px-2 text-xs font-semibold gap-1"}
                   title="Flag for review"
                 >
                   <Flag className={`w-3.5 h-3.5 ${flagged[currentIndex] ? "fill-purple-600 text-purple-600" : ""}`} />
@@ -1030,15 +1059,16 @@ D) ...
                   variant="ghost"
                   size="sm"
                   onClick={() => setShowQuestionReportModal(true)}
-                  className="text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 h-8 px-2 text-xs font-semibold gap-1"
+                  className="text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 min-h-[40px] px-2 text-xs font-semibold gap-1"
                   title="Report question error directly to admin"
+                  aria-label="Report question error"
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                   <span className="hidden sm:inline">Report</span>
                 </Button>
 
-                <Button variant="ghost" size="sm" onClick={toggleBookmark} className={bookmarks[q.id] ? "text-primary h-8 w-8 p-0" : "text-muted-foreground h-8 w-8 p-0"}>
-                  {bookmarks[q.id] ? <Bookmark className="w-5 h-5 fill-primary" /> : <BookmarkPlus className="w-5 h-5" />}
+                <Button variant="ghost" size="sm" onClick={toggleBookmark} aria-label="Bookmark question" className={bookmarks[q.id] ? "text-primary min-h-[40px] min-w-[40px] p-0" : "text-muted-foreground min-h-[40px] min-w-[40px] p-0"}>
+                  {bookmarks[q.id] ? <Bookmark className="w-4 h-4 fill-primary" /> : <BookmarkPlus className="w-4 h-4" />}
                 </Button>
               </div>
             </div>
@@ -1089,31 +1119,45 @@ D) ...
                   <motion.div
                     initial={{ opacity: 0, y: -6 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className={`p-3.5 rounded-xl border flex items-center justify-between text-xs sm:text-sm font-bold shadow-xs ${
+                    className={`p-3 sm:p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold shadow-xs ${
                       correctAnswersMap[q.id]
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                         : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       {correctAnswersMap[q.id] ? (
                         <CheckCircle className="w-5 h-5 text-emerald-500 shrink-0" />
                       ) : (
                         <XCircle className="w-5 h-5 text-rose-500 shrink-0" />
                       )}
-                      <span>
+                      <span className="break-words">
                         {correctAnswersMap[q.id]
                           ? 'Correct Answer! Outstanding job.'
-                          : `Incorrect — You selected ${cleanOptionText(selectedAns || '')}, but the correct answer is Option ${getNormalizedCorrectAnswer(q) || 'verified in syllabus'}.`}
+                          : `Incorrect — You selected ${cleanOptionText(selectedAns || '')}, correct answer is Option ${getNormalizedCorrectAnswer(q) || 'verified in syllabus'}.`}
                       </span>
                     </div>
-                    <span className="text-[10px] uppercase font-mono px-2.5 py-1 rounded-md bg-background/80 border border-current shrink-0">
-                      {correctAnswersMap[q.id] ? '+1 Score' : 'Missed'}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {state?.learningStyle === 'rapid' && rapidCountdown !== null && !rapidAutoPaused && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRapidAutoPaused(true);
+                            setRapidCountdown(null);
+                          }}
+                          className="text-[11px] px-2.5 py-1 rounded-md bg-primary text-primary-foreground font-bold hover:bg-primary/90 tabular-nums"
+                        >
+                          Next in {rapidCountdown}s · Pause
+                        </button>
+                      )}
+                      <span className="text-[10px] uppercase font-mono px-2.5 py-1 rounded-md bg-background/80 border border-current shrink-0">
+                        {correctAnswersMap[q.id] ? '+1 Score' : 'Missed'}
+                      </span>
+                    </div>
                   </motion.div>
                 )}
 
-                {q.options.map((opt: string, i: number) => {
+                {getNormalizedOptions(q).map((opt: string, i: number) => {
                   let btnClass = "border-border hover:bg-muted";
                   let Icon = null;
                   let OptionTag = null;
@@ -1127,7 +1171,7 @@ D) ...
                       Icon = <CheckCircle className="w-5 h-5 text-emerald-500 shrink-0" />;
                       OptionTag = (
                         <span className="shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                          ✓ Correct Choice
+                          ✓ Correct
                         </span>
                       );
                     } else if (opt === selectedAns) {
@@ -1135,16 +1179,11 @@ D) ...
                       Icon = <XCircle className="w-5 h-5 text-rose-500 shrink-0" />;
                       OptionTag = (
                         <span className="shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-500/30 flex items-center gap-1">
-                          ✗ Your Choice (Incorrect)
+                          ✗ Yours
                         </span>
                       );
                     } else {
                       btnClass = "opacity-60 border-border bg-muted/20";
-                      OptionTag = (
-                        <span className="shrink-0 text-[10px] font-medium uppercase px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border/50">
-                          Incorrect
-                        </span>
-                      );
                     }
                   } else if (selectedAns === opt) {
                      btnClass = "border-primary bg-primary/5 text-primary";
@@ -1153,11 +1192,11 @@ D) ...
                   }
 
                   return (
-                    <div key={i} className="flex items-stretch gap-2 w-full">
+                    <div key={i} className="flex items-stretch gap-2 w-full min-w-0">
                       <Button 
                         variant="outline"
                         aria-pressed={selectedAns === opt}
-                        className={`flex-1 justify-start h-auto min-h-[52px] py-3 pl-4 pr-4 text-left whitespace-normal text-sm sm:text-base font-normal transition-all rounded-xl gap-2 ${btnClass}`}
+                        className={`flex-1 min-w-0 justify-start h-auto min-h-[48px] py-2.5 sm:py-3 px-3 sm:px-4 text-left whitespace-normal text-sm sm:text-base font-normal transition-all rounded-xl gap-2 ${btnClass}`}
                         onClick={() => !isEliminated && handleSelect(opt)}
                         disabled={isAnswered || isPaused}
                       >
@@ -1319,37 +1358,39 @@ D) ...
           </CardContent>
         </Card>
 
-        {/* Practice Navigation Controls */}
-        <div className="sticky bottom-3 z-30 bg-card/95 backdrop-blur-md p-3 rounded-2xl border border-border shadow-xl flex items-center justify-between gap-3 mt-4">
+        {/* Practice Navigation Controls — Compact docked bar for mobile portrait/landscape, tablet & desktop */}
+      </main>
+      <div className="sticky bottom-0 z-30 bg-card/95 backdrop-blur-md border-t border-border px-3 sm:px-6 py-2 pb-safe mt-auto shrink-0">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
           <Button 
             variant="outline" 
             onClick={handlePrev} 
             disabled={currentIndex === 0}
-            className="h-12 px-5 text-sm font-semibold rounded-xl active:scale-95 transition-all"
+            className="flex-1 sm:flex-none sm:px-5 min-h-[44px] text-xs sm:text-sm font-semibold rounded-xl active:scale-95 transition-all"
           >
-            <ChevronLeft className="w-4 h-4 mr-1.5" /> Previous
+            <ChevronLeft className="w-4 h-4 mr-1" /> Prev
           </Button>
 
           <Button 
             variant="outline" 
             onClick={() => setShowNavDrawer(true)}
-            className="h-12 px-4 text-xs sm:text-sm font-bold text-primary border-primary/30 hover:bg-primary/10 rounded-xl gap-1.5 active:scale-95 transition-all"
+            className="min-h-[44px] px-3 sm:px-4 text-xs sm:text-sm font-bold text-primary border-primary/30 hover:bg-primary/10 rounded-xl gap-1.5 active:scale-95 transition-all"
           >
             <Grid3X3 className="w-4 h-4" />
             <span className="hidden sm:inline">Question Grid</span>
-            <span className="sm:hidden">Jump</span>
+            <span className="sm:hidden">Grid</span>
           </Button>
 
           <Button 
             size="lg" 
-            className="h-12 px-6 text-sm shadow-md font-bold rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95 transition-all cursor-pointer select-none flex items-center gap-1.5" 
+            className="flex-1 sm:flex-none sm:px-6 min-h-[44px] text-xs sm:text-sm shadow-md font-bold rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95 transition-all cursor-pointer select-none flex items-center justify-center gap-1" 
             onClick={() => handleNext(false)}
           >
-            {currentIndex < questions.length - 1 ? 'Next Question' : 'Finish Session'} 
-            <ChevronRight className="w-4 h-4 ml-1" />
+            {currentIndex < questions.length - 1 ? 'Next' : 'Finish'} 
+            <ChevronRight className="w-4 h-4" />
           </Button>
         </div>
-      </main>
+      </div>
 
       {/* Persistent Accessible Navigation Drawer for Practice Mode */}
       <CBTNavigationDrawer

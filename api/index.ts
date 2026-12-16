@@ -1660,7 +1660,7 @@ function saveLocalManualPayments(list: any[]) {
 
 // API Route: Manual Payment Submission (Handles DB insert, local backup, and email notification)
 app.post('/api/manual-payments/submit', verifyUserToken, async (req, res) => {
-  const { userId, userEmail, userName, amount, proofUrl, planId, notes, promoCode } = req.body || {};
+  const { userId, userEmail, userName, amount, proofUrl, planId, notes, promoCode, deviceMode } = req.body || {};
   const caller = (req as any).user;
   const targetUserId = userId || caller?.id;
 
@@ -1677,6 +1677,7 @@ app.post('/api/manual-payments/submit', verifyUserToken, async (req, res) => {
     proof_image_url: proofUrl,
     status: 'pending',
     plan_id: planId || 'lifetime',
+    device_mode: deviceMode || 'desktop',
     user_email: userEmail || caller?.email || '',
     user_name: userName || 'Student',
     notes: notes || (promoCode ? `Promo Code: ${promoCode}` : ''),
@@ -1778,6 +1779,7 @@ app.post('/api/manual-payments/submit', verifyUserToken, async (req, res) => {
                  <p><strong>User ID:</strong> ${userId}</p>
                  <p><strong>Amount:</strong> ₦${amount}</p>
                  <p><strong>Plan:</strong> ${planId || 'Lifetime Access'}</p>
+                 <p><strong>Device Mode Lock:</strong> ${String(deviceMode || 'desktop').toUpperCase()} (1 Account / 1 Device)</p>
                  <p><a href="${proofUrl}" style="background: #4F46E5; color: white; padding: 10px 18px; text-decoration: none; border-radius: 6px; display: inline-block;">View Payment Receipt</a></p>
                </div>`
       });

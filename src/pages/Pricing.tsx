@@ -3,12 +3,21 @@ import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import {
   Check, ShieldCheck, CloudUpload, Loader2, Banknote,
-  LogIn, UserPlus, CheckCircle2, Tag, Gift, Sparkles, X
+  LogIn, UserPlus, CheckCircle2, Tag, Gift, Sparkles, X,
+  Laptop, Tablet, Smartphone
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { authFetch, getApiUrl } from '@/lib/apiAuth';
+import {
+  DEVICE_MODE_META,
+  type DeviceMode,
+  detectHardwareDeviceMode,
+  getStoredDeviceMode,
+  normalizeDeviceMode,
+  setStoredDeviceMode,
+} from '@/utils/deviceMode';
 
 const Pricing = () => {
   const { user, profile, loading: authLoading } = useAuth();
@@ -19,6 +28,23 @@ const Pricing = () => {
   const [searchParams] = useSearchParams();
   const studentId = searchParams.get('student_id');
   const [studentName, setStudentName] = useState<string | null>(null);
+  const [selectedDeviceMode, setSelectedDeviceMode] = useState<DeviceMode>(() => {
+    const paramMode = normalizeDeviceMode(searchParams.get('device'));
+    return paramMode || getStoredDeviceMode() || detectHardwareDeviceMode();
+  });
+
+  useEffect(() => {
+    const paramMode = normalizeDeviceMode(searchParams.get('device'));
+    if (paramMode) {
+      setSelectedDeviceMode(paramMode);
+      setStoredDeviceMode(paramMode);
+    }
+  }, [searchParams]);
+
+  const handleSelectDeviceMode = (mode: DeviceMode) => {
+    setSelectedDeviceMode(mode);
+    setStoredDeviceMode(mode);
+  };
 
   // Fetch target student name (if paying on behalf of someone else)
   useEffect(() => {
@@ -253,13 +279,19 @@ const Pricing = () => {
 
     setClaimingScholarship(true);
     try {
+      setStoredDeviceMode(selectedDeviceMode);
+      await supabase.auth.updateUser({
+        data: { preferred_device_mode: selectedDeviceMode }
+      }).catch(() => {});
+
       const res = await authFetch('/api/scholarships/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userId: user.id,
           email: user.email,
-          promoCode: appliedPromo?.code
+          promoCode: appliedPromo?.code,
+          deviceMode: selectedDeviceMode
         })
       });
       const json = await res.json();
@@ -267,7 +299,7 @@ const Pricing = () => {
         throw new Error(json?.error || 'Could not verify scholarship code on server.');
       }
 
-      toast.success('Congratulations! Your 100% Scholarship access is activated.');
+      toast.success(`Congratulations! 100% Scholarship access activated for ${DEVICE_MODE_META[selectedDeviceMode].shortLabel} (1 account).`);
       navigate('/dashboard');
     } catch (err: any) {
       toast.error('Could not activate scholarship: ' + err.message);
@@ -383,7 +415,19 @@ const Pricing = () => {
         console.warn('[manual_payments exception]:', dbEx);
       }
 
-      // ── 7. Submit to authenticated backend API endpoint (Guaranteed persistence + Email notifications) ──
+      // ── 7. Persist chosen device mode on user account & submit payment record ──
+      setStoredDeviceMode(selectedDeviceMode);
+      await supabase.auth.updateUser({
+        data: { preferred_device_mode: selectedDeviceMode }
+      }).catch(() => {});
+
+      const deviceTag = `[Device Mode: ${DEVICE_MODE_META[selectedDeviceMode].shortLabel.toUpperCase()} — 1 Account / 1 Device]`;
+      const baseNote = appliedPromo
+        ? `Promo: ${appliedPromo.code} (Base: ₦${basePrice}, Paid: ₦${currentPrice})`
+        : dynamicPricing.earlyBirdActive
+        ? `${dynamicPricing.earlyBirdLabel} (Slot ${dynamicPricing.paidUsersCount + 1}/${dynamicPricing.earlyBirdLimit})`
+        : 'Direct bank transfer upload';
+
       try {
         await authFetch('/api/manual-payments/submit', {
           method: 'POST',
@@ -395,12 +439,9 @@ const Pricing = () => {
             amount: currentPrice,
             proofUrl: receiptUrl,
             planId: selectedPlan,
+            deviceMode: selectedDeviceMode,
             promoCode: appliedPromo?.code || (dynamicPricing.earlyBirdActive ? 'EARLYBIRD_FIRST_20' : null),
-            notes: appliedPromo
-              ? `Promo: ${appliedPromo.code} (Base: ₦${basePrice}, Paid: ₦${currentPrice})`
-              : dynamicPricing.earlyBirdActive
-              ? `${dynamicPricing.earlyBirdLabel} (Slot ${dynamicPricing.paidUsersCount + 1}/${dynamicPricing.earlyBirdLimit})`
-              : 'Direct bank transfer upload'
+            notes: `${baseNote} · ${deviceTag}`
           }),
         });
       } catch (apiErr) {
@@ -478,7 +519,7 @@ const Pricing = () => {
                   <LogIn className="w-3.5 h-3.5" /> Log In Now
                 </Link>
                 <Link 
-                  to="/signup" 
+                  to={`/signup?device=${selectedDeviceMode}`} 
                   className="px-4 py-2 border border-amber-500/40 text-amber-400 hover:bg-amber-500/10 font-bold text-xs rounded-lg inline-flex items-center gap-1.5 transition-colors"
                 >
                   <UserPlus className="w-3.5 h-3.5" /> Register Free
@@ -613,14 +654,64 @@ const Pricing = () => {
 
           {/* Bank Transfer + Upload Card */}
           <Card className="bg-card text-card-foreground border-border shadow-xl overflow-hidden w-full">
-            <CardHeader className="bg-muted/40 pb-6 text-center border-b border-border">
+            <CardHeader className="bg-muted/40 pb-5 text-center border-b border-border">
               <CardTitle className="text-2xl font-bold font-display text-foreground">Complete Your Payment</CardTitle>
               <CardDescription className="text-muted-foreground text-sm">
-                You selected <strong className="text-foreground font-bold">{dynamicPricing.planName}</strong>
+                Plan: <strong className="text-foreground font-bold">{dynamicPricing.planName}</strong> · Paired Mode: <strong className="text-primary font-bold">{DEVICE_MODE_META[selectedDeviceMode].shortLabel}</strong>
               </CardDescription>
             </CardHeader>
 
-            <CardContent className="p-6 space-y-6">
+            <CardContent className="p-4 sm:p-6 space-y-6">
+              {/* Primary Device Choice Before Payment (1 Account / 1 Device Lock) */}
+              <div className="space-y-3 p-4 rounded-2xl border border-border bg-muted/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
+                    1. Select Your Primary Device (1 Account Lock)
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    Desktop / System Recommended
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Select payment device mode">
+                  {(['desktop', 'tablet', 'phone'] as DeviceMode[]).map((modeKey) => {
+                    const meta = DEVICE_MODE_META[modeKey];
+                    const isSelected = selectedDeviceMode === modeKey;
+                    const Icon = modeKey === 'desktop' ? Laptop : modeKey === 'tablet' ? Tablet : Smartphone;
+                    return (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => handleSelectDeviceMode(modeKey)}
+                        className={`p-3 rounded-xl border-2 text-left transition-all flex flex-col gap-1.5 min-h-[72px] ${
+                          isSelected
+                            ? 'border-primary bg-primary/10 ring-1 ring-primary'
+                            : 'border-border bg-background hover:border-primary/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-foreground">
+                            <Icon className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                            {modeKey === 'desktop' ? 'Desktop / PC' : modeKey === 'tablet' ? 'Tablet' : 'Phone'}
+                          </span>
+                          {meta.recommended && (
+                            <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              Best
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-muted-foreground leading-snug">
+                          {modeKey === 'desktop' ? 'Full 8-key CBT' : modeKey === 'tablet' ? 'Large touch UI' : '1-Phone mobile lock'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Paying for <strong className="text-foreground">{DEVICE_MODE_META[selectedDeviceMode].label}</strong> binds this single account strictly to <strong className="text-foreground">1 device</strong> in {DEVICE_MODE_META[selectedDeviceMode].shortLabel}. Desktop / Laptop is recommended for authentic JAMB hall shortcuts.
+                </p>
+              </div>
               {appliedPromo?.isFullScholarship ? (
                 /* 100% Free Scholarship Direct Activation Block */
                 <div className="bg-gradient-to-br from-green-500/10 via-emerald-500/10 to-teal-500/10 border-2 border-green-500/40 p-6 rounded-2xl text-center space-y-4 shadow-xl">

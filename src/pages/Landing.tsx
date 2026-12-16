@@ -15,6 +15,9 @@ import {
   CheckCircle2,
   BookOpen,
   Star,
+  Laptop,
+  Tablet,
+  Smartphone,
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { supabase } from '@/lib/supabase';
@@ -24,6 +27,13 @@ import { useAuth } from '@/context/AuthContext';
 import { detectStandaloneMode } from '@/hooks/usePWAInstall';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import {
+  DEVICE_MODE_META,
+  type DeviceMode,
+  detectHardwareDeviceMode,
+  getStoredDeviceMode,
+  setStoredDeviceMode,
+} from '@/utils/deviceMode';
 
 export default function Landing() {
   const { user, loading: authLoading } = useAuth();
@@ -33,8 +43,16 @@ export default function Landing() {
 
   const [stats, setStats] = useState({ students: 1250, exams: 25400 });
   const [daysToJamb, setDaysToJamb] = useState(0);
+  const [selectedDeviceMode, setSelectedDeviceMode] = useState<DeviceMode>(
+    () => getStoredDeviceMode() || detectHardwareDeviceMode()
+  );
   const [telegramSupport, setTelegramSupport] = useState('https://t.me/+6dtsZgQpwrNhZDM8');
   const [telegramAnnouncements, setTelegramAnnouncements] = useState('https://t.me/+9WU6HrQE6DJhYTRk');
+
+  const handleSelectDeviceMode = (mode: DeviceMode) => {
+    setSelectedDeviceMode(mode);
+    setStoredDeviceMode(mode);
+  };
 
   // Dynamic Landing Page Feature Cards
   const [card1, setCard1] = useState({
@@ -383,6 +401,86 @@ export default function Landing() {
                     Paired icon + shape indicators ensure clear tracking for all learners, including color-blind students.
                   </p>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 2B. Choose Your Primary Device & One-Account Policy (Desktop Recommended) */}
+        <section className="pb-16 md:pb-20">
+          <div className="container mx-auto px-4 sm:px-6 max-w-5xl">
+            <div className="rounded-3xl border border-border bg-card p-5 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-5">
+                <div className="space-y-1.5 max-w-2xl">
+                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                    One Account · One Paired Device
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-display font-extrabold text-foreground">
+                    Choose the device you want to pay for
+                  </h2>
+                  <p className="text-sm text-muted-foreground leading-relaxed">
+                    We recommend using <strong className="text-foreground">Desktop / Laptop (System)</strong> for the closest JAMB exam-hall simulation, while Tablet and Phone modes are cleanly fitted for mobile study. Once activated, your account locks strictly to <strong className="text-foreground">one device &amp; chosen mode</strong>.
+                  </p>
+                </div>
+                <div className="shrink-0 flex flex-col sm:flex-row gap-2.5">
+                  <Button asChild size="lg" className="min-h-[46px] font-bold rounded-xl">
+                    <Link to={`/pricing?device=${selectedDeviceMode}`}>
+                      Pay for {DEVICE_MODE_META[selectedDeviceMode].shortLabel}
+                      <ArrowRight className="ml-2 w-4 h-4" aria-hidden="true" />
+                    </Link>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4" role="radiogroup" aria-label="Primary Device Mode">
+                {(['desktop', 'tablet', 'phone'] as DeviceMode[]).map((modeKey) => {
+                  const meta = DEVICE_MODE_META[modeKey];
+                  const isSelected = selectedDeviceMode === modeKey;
+                  const Icon = modeKey === 'desktop' ? Laptop : modeKey === 'tablet' ? Tablet : Smartphone;
+
+                  return (
+                    <button
+                      key={modeKey}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => handleSelectDeviceMode(modeKey)}
+                      className={`text-left p-5 rounded-2xl border-2 transition-all flex flex-col justify-between gap-4 min-h-[168px] ${
+                        isSelected
+                          ? 'border-primary bg-primary/5 ring-2 ring-primary/20 shadow-sm'
+                          : 'border-border bg-muted/20 hover:border-primary/40 hover:bg-muted/40'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                            isSelected ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'
+                          }`}>
+                            <Icon className="w-5 h-5" aria-hidden="true" />
+                          </div>
+                          {meta.recommended && (
+                            <span className="text-[11px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              Recommended
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="font-display font-bold text-base sm:text-lg text-foreground">
+                          {meta.label}
+                        </h3>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          {meta.summary}
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-border/60 flex items-center justify-between text-xs font-semibold">
+                        <span className={isSelected ? 'text-primary' : 'text-muted-foreground'}>
+                          {meta.lockNote}
+                        </span>
+                        {isSelected && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>

@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { sendWelcomeEmail } from '@/services/emailService';
 import { getApiUrl } from '@/lib/utils';
+import { getStoredDeviceMode, normalizeDeviceMode, setStoredDeviceMode, detectHardwareDeviceMode } from '@/utils/deviceMode';
 
 const Signup = () => {
   const navigate = useNavigate();
@@ -22,8 +23,13 @@ const Signup = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // Extract referral code from URL query (?ref=... or ?referral=...) or cached storage
+  // Extract referral code & preferred device mode from URL query or cached storage
   useEffect(() => {
+    const devParam = normalizeDeviceMode(searchParams.get('device'));
+    if (devParam) {
+      setStoredDeviceMode(devParam);
+    }
+
     const urlRef = searchParams.get('ref') || searchParams.get('referral') || searchParams.get('code');
     if (urlRef) {
       const cleanRef = urlRef.trim().toUpperCase();
@@ -75,6 +81,9 @@ const Signup = () => {
         );
       };
 
+      const preferredDeviceMode = normalizeDeviceMode(searchParams.get('device')) || getStoredDeviceMode() || detectHardwareDeviceMode();
+      setStoredDeviceMode(preferredDeviceMode);
+
       let data: any = null;
       let signUpError: any = null;
       try {
@@ -87,6 +96,7 @@ const Signup = () => {
               phone_number: cleanPhone,
               phone: cleanPhone,
               role: 'student',
+              preferred_device_mode: preferredDeviceMode,
               referral_code_used: cleanRefCode || undefined
             }
           }
