@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
 import { FileQuestion, Image as ImageIcon, Sparkles, Database, Layers, CheckCircle, RefreshCw, FileText, AlertTriangle, Compass } from 'lucide-react';
 import { QuestionBankTab } from '@/pages/admin-tabs/QuestionBankTab';
 import { VisualQuestionDiagramStudio } from '@/components/admin/VisualQuestionDiagramStudio';

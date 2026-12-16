@@ -207,10 +207,10 @@ export function MasteryLoopTracker({ userId }: MasteryLoopTrackerProps) {
             </p>
           </div>
           <div className="flex gap-2 shrink-0">
-            <Button size="sm" variant="outline" onClick={() => navigate('/weakness-drills')}>
+            <Button size="sm" variant="outline" onClick={() => navigate('/weakness')}>
               Practice Weak Areas
             </Button>
-            <Button size="sm" onClick={() => navigate('/weakness-drills')}>
+            <Button size="sm" onClick={() => navigate('/weakness')}>
               Retest My Mistakes
             </Button>
           </div>

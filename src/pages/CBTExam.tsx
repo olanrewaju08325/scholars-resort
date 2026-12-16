@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Calculator, Flag, Clock, ChevronLeft, ChevronRight, AlertTriangle, Volume2, VolumeX, Keyboard, HelpCircle, Eye, EyeOff, Sparkles, Grid3X3, Layers, Compass, Camera, Edit3, X, CheckCircle, CheckCircle2, BookOpen } from 'lucide-react';
+import { Calculator, Flag, Clock, ChevronLeft, ChevronRight, AlertTriangle, Volume2, VolumeX, Keyboard, HelpCircle, Eye, EyeOff, Sparkles, Grid3X3, Layers, Compass, Camera, Edit3, X, Check, CheckCircle, CheckCircle2, Circle, BookOpen, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { motion, AnimatePresence } from 'framer-motion';
 import { JambCalculator } from '@/components/cbt/JambCalculator';
@@ -291,7 +291,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
 
       if (drillModeParam === 'practice') {
         const countParam = searchParams.get('count');
-        navigate('/practice-session', {
+        navigate('/practice/session', {
           replace: true,
           state: {
             mode: 'past_questions',
@@ -1298,7 +1298,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             size="sm"
             onClick={handleTakeSnapshot}
             disabled={isCapturingSnapshot}
-            className="h-8 sm:h-9 px-2 sm:px-2.5 text-xs bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/30 font-semibold"
+            className="hidden sm:inline-flex h-9 px-2.5 text-xs bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/30 font-semibold"
             title="Capture Active Exam State Snapshot for Diagnostics"
           >
             <Camera className={`w-3.5 h-3.5 sm:mr-1 ${isCapturingSnapshot ? 'animate-pulse' : ''}`} />
@@ -1310,8 +1310,9 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             variant="ghost"
             size="sm"
             onClick={() => setShowExitConfirmModal(true)}
-            className="h-8 sm:h-9 px-2 sm:px-2.5 text-xs text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
+            className="min-h-[40px] min-w-[40px] sm:h-9 px-2 sm:px-2.5 text-xs text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
             title="Exit or Cancel Exam"
+            aria-label="Exit Exam"
           >
             <X className="w-4 h-4" />
             <span className="hidden md:inline ml-1">Exit</span>
@@ -1475,28 +1476,30 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
                  <Grid3X3 className="w-3 h-3" /> Jump
                </button>
             </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => setShowCalculator(!showCalculator)} className="md:hidden h-8 text-xs gap-1">
-                <Calculator className="w-3.5 h-3.5" /> Calc
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <Button variant="outline" size="sm" onClick={() => setShowCalculator(!showCalculator)} className="md:hidden min-h-[40px] px-2.5 text-xs gap-1">
+                <Calculator className="w-3.5 h-3.5" aria-hidden="true" /> Calc
               </Button>
               <Button 
                 variant="outline" 
                 size="sm" 
-                onClick={toggleFlag} 
-                className={`h-8 text-xs ${flagged[currentQuestionIdx] ? "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30" : ""}`}
+                onClick={toggleFlag}
+                aria-pressed={!!flagged[currentQuestionIdx]}
+                className={`min-h-[40px] px-2.5 text-xs ${flagged[currentQuestionIdx] ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/40 font-bold" : ""}`}
               >
-                <Flag className={`w-3.5 h-3.5 mr-1.5 ${flagged[currentQuestionIdx] ? "fill-red-600 text-red-600" : ""}`} />
+                <Flag className={`w-3.5 h-3.5 mr-1 ${flagged[currentQuestionIdx] ? "fill-current" : ""}`} aria-hidden="true" />
                 {flagged[currentQuestionIdx] ? 'Flagged' : 'Flag'}
               </Button>
               <Button 
                 variant="outline" 
                 size="sm" 
                 onClick={() => setShowQuestionReportModal(true)} 
-                className="h-8 text-xs text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 gap-1"
+                className="min-h-[40px] px-2.5 text-xs text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 gap-1"
                 title="Report typo or error directly to admins"
+                aria-label="Report question error"
               >
-                <AlertTriangle className="w-3.5 h-3.5" />
-                Report Error
+                <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Report Error</span>
               </Button>
             </div>
           </div>
@@ -1541,7 +1544,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
               )}
             </div>
             
-            <div className="grid grid-cols-1 gap-3 md:gap-4 max-w-3xl pt-2">
+            <div className="grid grid-cols-1 gap-2.5 md:gap-3.5 max-w-3xl pt-2" role="radiogroup" aria-label={`Options for Question ${currentQuestionIdx + 1}`}>
               {(q.options || []).map((rawOpt: any, i: number) => {
                 const opt: string = typeof rawOpt === 'string'
                   ? rawOpt
@@ -1549,44 +1552,64 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
                 const letter = String.fromCharCode(65 + i);
                 const isSelected = answers[q.id] === opt || answers[q.id] === letter;
                 const isEliminated = (eliminatedOptions[q.id] || []).includes(opt) || (eliminatedOptions[q.id] || []).includes(letter);
-                
+
                 return (
-                  <div 
-                    key={i} 
-                    className="relative flex items-center w-full"
+                  <div
+                    key={i}
+                    className="flex items-stretch gap-2 w-full"
                   >
-                    <motion.button 
-                      whileTap={{ scale: 0.98 }}
+                    <motion.button
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      aria-label={`Option ${letter}: ${cleanOptionText(opt)}${isEliminated ? ' (Crossed out)' : ''}`}
+                      whileTap={{ scale: 0.99 }}
                       onClick={() => !isEliminated && handleSelectAnswer(q.id, opt)}
                       onDoubleClick={(e) => { e.stopPropagation(); toggleEliminated(q.id, opt); }}
-                      className={`flex-1 flex items-start text-left p-3.5 pr-24 md:p-4 md:pr-28 rounded-xl border-2 transition-all min-h-[3.5rem] ${
-                        isSelected 
-                          ? 'border-primary bg-primary/10 dark:bg-primary/20 text-foreground shadow-sm' 
+                      className={`flex-1 flex items-start text-left p-3.5 md:p-4 rounded-xl border-2 transition-all min-h-[52px] ${
+                        isSelected
+                          ? 'border-primary bg-primary/10 dark:bg-primary/20 text-foreground shadow-sm'
                           : isEliminated
-                            ? 'border-dashed border-slate-700/40 opacity-40 bg-slate-100/5 dark:bg-slate-900/5'
+                            ? 'border-dashed border-border opacity-45 bg-muted/20'
                             : 'border-border hover:border-primary/50 hover:bg-muted/40 text-foreground'
                       }`}
                     >
-                      <div className={`w-7 h-7 md:w-8 md:h-8 rounded-full border-2 flex items-center justify-center font-bold mr-3 md:mr-4 shrink-0 text-xs md:text-sm transition-colors mt-0.5 ${
-                        isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/30 text-muted-foreground'
+                      <div className={`w-7 h-7 md:w-8 md:h-8 rounded-full border-2 flex items-center justify-center font-bold mr-3 shrink-0 text-xs md:text-sm transition-colors mt-0.5 ${
+                        isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40 text-muted-foreground'
                       }`}>
-                        {letter}
+                        {isSelected ? <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" /> : letter}
                       </div>
-                      <span className={`text-sm md:text-lg pt-0.5 break-words flex-1 ${isSelected ? 'font-semibold text-primary' : 'text-foreground'} ${isEliminated ? 'line-through opacity-55' : ''}`}>
+                      <span className={`text-sm md:text-lg pt-0.5 break-words flex-1 ${isSelected ? 'font-semibold text-foreground' : 'text-foreground'} ${isEliminated ? 'line-through opacity-60' : ''}`}>
                         <MathText text={cleanOptionText(opt)} />
                       </span>
                     </motion.button>
-                    
+
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleEliminated(q.id, opt);
                       }}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 px-2 py-1 rounded border border-slate-700/30 bg-slate-900/40 text-slate-400 hover:text-rose-400 hover:border-rose-500/50 text-[9px] font-mono tracking-wider font-bold transition-colors active:scale-95 z-10 shrink-0"
-                      title={isEliminated ? "Restore option" : "Eliminate option"}
+                      aria-pressed={isEliminated}
+                      aria-label={isEliminated ? `Restore option ${letter}` : `Cross out option ${letter}`}
+                      className={`min-w-[44px] px-2.5 rounded-xl border flex items-center justify-center gap-1 text-[11px] font-bold transition-colors shrink-0 ${
+                        isEliminated
+                          ? 'border-primary/40 bg-primary/10 text-primary'
+                          : 'border-border bg-muted/40 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40'
+                      }`}
+                      title={isEliminated ? 'Restore option' : 'Eliminate option'}
                     >
-                      {isEliminated ? "RESTORE" : "CROSS OUT"}
+                      {isEliminated ? (
+                        <>
+                          <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                          <span className="hidden sm:inline">Restore</span>
+                        </>
+                      ) : (
+                        <>
+                          <X className="w-4 h-4" aria-hidden="true" />
+                          <span className="hidden sm:inline">Cross out</span>
+                        </>
+                      )}
                     </button>
                   </div>
                 );
@@ -1647,14 +1670,14 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
             </div>
           )}
 
-          <div className="p-2.5 sm:p-3 md:p-4 border-t border-border bg-muted/30 rounded-b-xl flex justify-between items-center gap-2">
+          <div className="p-2.5 sm:p-3 md:p-4 border-t border-border bg-muted/30 rounded-b-xl flex justify-between items-center gap-2 pb-safe">
             <Button 
               variant="outline" 
               onClick={handlePrev} 
               disabled={currentQuestionIdx === 0} 
-              className="flex-1 sm:flex-none sm:w-28 md:w-32 h-9 md:h-10 text-xs md:text-sm font-semibold active:scale-95"
+              className="flex-1 sm:flex-none sm:w-28 md:w-32 min-h-[44px] text-xs md:text-sm font-semibold active:scale-95"
             >
-              <ChevronLeft className="w-4 h-4 mr-1" /> Prev {eightKeyMode && <span className="ml-1 text-[10px] text-muted-foreground font-mono">(P)</span>}
+              <ChevronLeft className="w-4 h-4 mr-1" aria-hidden="true" /> Prev {eightKeyMode && <span className="ml-1 text-[10px] text-muted-foreground font-mono">(P)</span>}
             </Button>
             
             {eightKeyMode && answers[q?.id] && (
@@ -1662,7 +1685,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
                 variant="outline"
                 size="sm"
                 onClick={() => handleDeselectAnswer(q?.id)}
-                className="h-9 px-2.5 text-xs font-semibold text-rose-500 hover:text-rose-600 border-rose-500/30 hover:bg-rose-500/10 flex items-center gap-1 active:scale-95"
+                className="min-h-[44px] px-2.5 text-xs font-semibold text-rose-500 hover:text-rose-600 border-rose-500/30 hover:bg-rose-500/10 flex items-center gap-1 active:scale-95"
                 title="Reverse / Clear Selected Option (Key: R)"
               >
                 <span>Reverse (R)</span>
@@ -1673,18 +1696,18 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
               variant="outline" 
               size="sm" 
               onClick={() => setShowNavDrawer(true)}
-              className="h-9 px-2.5 sm:px-3 text-xs font-bold text-primary hover:bg-primary/10 border-primary/30 flex items-center gap-1 active:scale-95"
+              className="min-h-[44px] px-3 text-xs font-bold text-primary hover:bg-primary/10 border-primary/30 flex items-center gap-1 active:scale-95"
             >
-              <Grid3X3 className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">Jump</span>
+              <Grid3X3 className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden xs:inline">Grid</span>
             </Button>
 
             <Button 
               onClick={handleNext} 
               disabled={currentQuestionIdx === questions.length - 1} 
-              className="flex-1 sm:flex-none sm:w-28 md:w-32 h-9 md:h-10 text-xs md:text-sm bg-primary hover:bg-primary/90 font-semibold active:scale-95"
+              className="flex-1 sm:flex-none sm:w-28 md:w-32 min-h-[44px] text-xs md:text-sm bg-primary hover:bg-primary/90 font-semibold active:scale-95"
             >
-              Next {eightKeyMode && <span className="ml-1 text-[10px] opacity-80 font-mono">(N)</span>} <ChevronRight className="w-4 h-4 ml-1" />
+              Next {eightKeyMode && <span className="ml-1 text-[10px] opacity-80 font-mono">(N)</span>} <ChevronRight className="w-4 h-4 ml-1" aria-hidden="true" />
             </Button>
 
             {/* Mobile-only Submit Quick Action */}
@@ -1698,7 +1721,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
               }}
               variant="destructive"
               size="sm"
-              className="lg:hidden h-9 px-2.5 sm:px-3 text-xs font-bold shadow-xs active:scale-95"
+              className="lg:hidden min-h-[44px] px-3 text-xs font-bold shadow-xs active:scale-95"
             >
               Submit {eightKeyMode && <span className="ml-0.5 text-[9px] opacity-80">(S)</span>}
             </Button>
@@ -1706,7 +1729,7 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
           </ErrorBoundary>
         </div>
 
-        {/* Right Side: Desktop Navigator */}
+        {/* Right Side: Desktop Navigator (Color-Blind Accessible: Paired Shape + Icon) */}
         <div className="hidden lg:flex w-80 bg-card text-card-foreground m-4 ml-2 rounded-xl shadow-xs border border-border flex-col max-h-full">
           <div className="p-3.5 border-b border-border bg-muted/30 rounded-t-xl flex justify-between items-center">
             <div className="flex items-center gap-2">
@@ -1715,36 +1738,45 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
                 variant="ghost" 
                 size="sm" 
                 onClick={() => setShowNavDrawer(true)}
-                className="h-6 px-1.5 text-[11px] text-primary font-bold hover:bg-primary/10"
+                className="h-7 px-2 text-xs text-primary font-bold hover:bg-primary/10"
               >
-                <Layers className="w-3 h-3 mr-1" />
+                <Layers className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
                 Expand
               </Button>
             </div>
-            <span className="text-xs text-muted-foreground font-mono">
+            <span className="text-xs text-muted-foreground font-mono tabular-nums">
               {Object.keys(answers).length}/{questions.length} Answered
             </span>
           </div>
           
           <div className="flex-1 overflow-y-auto p-3.5">
              <div className="grid grid-cols-5 gap-2">
-                {questions.map((q, idx) => {
-                  const isAnswered = !!answers[q.id];
-                  const isFlagged = flagged[idx];
+                {questions.map((qItem, idx) => {
+                  const isAnswered = !!answers[qItem.id];
+                  const isFlagged = !!flagged[idx];
                   const isCurrent = currentQuestionIdx === idx;
                   
                   let bgColor = "bg-muted/40 border-border text-muted-foreground";
-                  if (isCurrent) bgColor = "bg-primary border-primary text-primary-foreground font-bold shadow-xs scale-105";
-                  else if (isFlagged) bgColor = "bg-red-500/15 border-red-500/40 text-red-600 dark:text-red-400 font-semibold";
-                  else if (isAnswered) bgColor = "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-medium";
+                  if (isCurrent) bgColor = "bg-primary border-primary text-primary-foreground font-extrabold ring-2 ring-primary/30";
+                  else if (isFlagged) bgColor = "bg-purple-500/15 border-purple-500/60 border-2 text-purple-700 dark:text-purple-300 font-bold";
+                  else if (isAnswered) bgColor = "bg-emerald-500/15 border-emerald-600/50 text-emerald-800 dark:text-emerald-200 font-semibold";
 
                   return (
                     <button
+                      type="button"
                       key={idx}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      aria-label={`Question ${idx + 1}, ${isCurrent ? 'Current' : isAnswered ? 'Answered' : 'Unanswered'}${isFlagged ? ', Flagged' : ''}`}
                       onClick={() => setCurrentQuestionIdx(idx)}
-                      className={`w-full aspect-square rounded-lg border text-xs transition-all flex items-center justify-center ${bgColor} hover:opacity-80 active:scale-95`}
+                      className={`relative w-full aspect-square rounded-lg border text-xs tabular-nums transition-colors flex items-center justify-center ${bgColor} hover:opacity-85 active:scale-95`}
                     >
-                      {idx + 1}
+                      <span>{idx + 1}</span>
+                      {isFlagged && !isCurrent && (
+                        <Flag className="w-2.5 h-2.5 absolute top-0.5 right-0.5 fill-current text-purple-600 dark:text-purple-300" aria-hidden="true" />
+                      )}
+                      {isAnswered && !isCurrent && (
+                        <Check className="w-2.5 h-2.5 absolute bottom-0.5 right-0.5 stroke-[3] text-emerald-600 dark:text-emerald-300" aria-hidden="true" />
+                      )}
                     </button>
                   );
                 })}
@@ -1752,13 +1784,25 @@ export default function CBTExam({ defaultMode }: CBTExamProps) {
           </div>
 
           <div className="p-3.5 border-t border-border bg-muted/30 rounded-b-xl space-y-3">
-            <div className="grid grid-cols-2 gap-2 text-[11px] text-muted-foreground">
-              <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 bg-emerald-500/30 border border-emerald-500 rounded" /> Answered</div>
-              <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 bg-red-500/30 border border-red-500 rounded" /> Flagged</div>
-              <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 bg-muted border border-border rounded" /> Unanswered</div>
-              <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 bg-primary rounded" /> Current</div>
+            <div className="grid grid-cols-2 gap-2 text-xs text-foreground">
+              <div className="flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[3]" aria-hidden="true" />
+                <span>Answered</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Flag className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 fill-current" aria-hidden="true" />
+                <span>Flagged</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-muted-foreground">
+                <Circle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Unanswered</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="w-3.5 h-3.5 bg-primary rounded" aria-hidden="true" />
+                <span>Current</span>
+              </div>
             </div>
-            <Button onClick={() => setShowSubmitConfirmModal(true)} variant="destructive" className="w-full font-bold h-10 shadow-xs text-sm active:scale-95">
+            <Button onClick={() => setShowSubmitConfirmModal(true)} variant="destructive" className="w-full font-bold min-h-[44px] shadow-xs text-sm active:scale-95">
               SUBMIT EXAM
             </Button>
           </div>

@@ -130,32 +130,31 @@ export const AdminPeerStudyRoomsTab: React.FC = () => {
     }
   };
 
-  const handleDeleteRoom = async (roomId: string, title: string) => {
-    const confirmed = await confirmAction({
-      title: 'Close Study Room?',
-      description: `Are you sure you want to end and remove "${title}"?`,
-      confirmText: 'Close Room',
-      variant: 'destructive'
-    });
-    if (!confirmed) return;
+  const handleDeleteRoom = (roomId: string, title: string) => {
+    confirmAction(
+      'Close Study Room?',
+      `Are you sure you want to end and remove "${title}"?`,
+      async () => {
+        try {
+          peerStudyRoomSync.broadcastRoomDeletion(roomId);
+          await peerStudyRoomSync.deleteRoom(roomId);
+          
+          try {
+            await authFetch(`/api/study-rooms/${roomId}`, {
+              method: 'DELETE'
+            });
+          } catch (_) {}
 
-    try {
-      peerStudyRoomSync.broadcastRoomDeletion(roomId);
-      await peerStudyRoomSync.deleteRoom(roomId);
-      
-      try {
-        await authFetch(`/api/study-rooms/${roomId}`, {
-          method: 'DELETE'
-        });
-      } catch (_) {}
-
-      toast.success(`Room "${title}" closed successfully.`);
-      fetchRooms();
-    } catch (err) {
-      peerStudyRoomSync.broadcastRoomDeletion(roomId);
-      toast.success(`Room "${title}" closed.`);
-      fetchRooms();
-    }
+          toast.success(`Room "${title}" closed successfully.`);
+          fetchRooms();
+        } catch (err) {
+          peerStudyRoomSync.broadcastRoomDeletion(roomId);
+          toast.success(`Room "${title}" closed.`);
+          fetchRooms();
+        }
+      },
+      { confirmText: 'Close Room', destructive: true }
+    );
   };
 
   const openEditModal = (room: StudyRoomMeta) => {

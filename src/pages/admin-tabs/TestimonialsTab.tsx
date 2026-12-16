@@ -116,31 +116,30 @@ export const TestimonialsTab = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    const ok = await confirmAction({
-      title: 'Delete Testimonial',
-      message: 'Permanently delete this student review and any attached suggestion?',
-      confirmText: 'Delete',
-      variant: 'destructive'
-    });
-    if (!ok) return;
-
-    setBusyId(id);
-    try {
-      const res = await authFetch(getApiUrl(`/api/testimonials/admin/${id}`), {
-        method: 'DELETE'
-      });
-      if (res.ok) {
-        setItems((prev) => prev.filter((item) => item.id !== id));
-        toast.success('Testimonial deleted.');
-      } else {
-        toast.error('Failed to delete testimonial.');
-      }
-    } catch {
-      toast.error('Network error deleting testimonial.');
-    } finally {
-      setBusyId(null);
-    }
+  const handleDelete = (id: string) => {
+    confirmAction(
+      'Delete Testimonial',
+      'Permanently delete this student review and any attached suggestion?',
+      async () => {
+        setBusyId(id);
+        try {
+          const res = await authFetch(getApiUrl(`/api/testimonials/admin/${id}`), {
+            method: 'DELETE'
+          });
+          if (res.ok) {
+            setItems((prev) => prev.filter((item) => item.id !== id));
+            toast.success('Testimonial deleted.');
+          } else {
+            toast.error('Failed to delete testimonial.');
+          }
+        } catch {
+          toast.error('Network error deleting testimonial.');
+        } finally {
+          setBusyId(null);
+        }
+      },
+      { confirmText: 'Delete', destructive: true }
+    );
   };
 
   const pendingCount = items.filter((i) => i.status === 'pending').length;
@@ -373,7 +372,7 @@ export const TestimonialsTab = () => {
           })}
         </div>
       )}
-      <ConfirmElement />
+      {ConfirmElement}
     </div>
   );
 };

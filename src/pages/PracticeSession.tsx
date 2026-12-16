@@ -1153,10 +1153,11 @@ D) ...
                   }
 
                   return (
-                    <div key={i} className="relative flex items-center w-full">
+                    <div key={i} className="flex items-stretch gap-2 w-full">
                       <Button 
                         variant="outline"
-                        className={`w-full justify-start h-auto min-h-[3.25rem] py-3 pl-4 pr-4 text-left whitespace-normal text-sm sm:text-base font-normal transition-all rounded-xl gap-2 ${btnClass}`}
+                        aria-pressed={selectedAns === opt}
+                        className={`flex-1 justify-start h-auto min-h-[52px] py-3 pl-4 pr-4 text-left whitespace-normal text-sm sm:text-base font-normal transition-all rounded-xl gap-2 ${btnClass}`}
                         onClick={() => !isEliminated && handleSelect(opt)}
                         disabled={isAnswered || isPaused}
                       >
@@ -1177,10 +1178,26 @@ D) ...
                             e.stopPropagation();
                             toggleEliminated(q.id, opt);
                           }}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 px-2 py-1 rounded border border-slate-700/30 bg-slate-900/40 text-slate-400 hover:text-rose-400 hover:border-rose-500/50 text-[9px] font-mono tracking-wider font-bold transition-colors active:scale-95 z-10"
-                          title={isEliminated ? "Restore option" : "Eliminate option"}
+                          aria-pressed={isEliminated}
+                          aria-label={isEliminated ? `Restore option ${optionLetter}` : `Cross out option ${optionLetter}`}
+                          className={`min-w-[44px] px-2.5 rounded-xl border flex items-center justify-center gap-1 text-[11px] font-bold transition-colors shrink-0 ${
+                            isEliminated
+                              ? 'border-primary/40 bg-primary/10 text-primary'
+                              : 'border-border bg-muted/40 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40'
+                          }`}
+                          title={isEliminated ? 'Restore option' : 'Eliminate option'}
                         >
-                          {isEliminated ? "RESTORE" : "CROSS OUT"}
+                          {isEliminated ? (
+                            <>
+                              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                              <span className="hidden sm:inline">Restore</span>
+                            </>
+                          ) : (
+                            <>
+                              <X className="w-4 h-4" aria-hidden="true" />
+                              <span className="hidden sm:inline">Cross out</span>
+                            </>
+                          )}
                         </button>
                       )}
                     </div>

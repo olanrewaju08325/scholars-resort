@@ -148,31 +148,54 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         devOptions: {
-          enabled: false,
+          enabled: true,
+          type: 'module',
         },
-        includeAssets: ['favicon.svg', 'scholar.jpg', 'robots.txt', 'apple-touch-icon.png'],
+        includeAssets: [
+          'favicon.svg',
+          'icon-192.png',
+          'icon-512.png',
+          'icon-maskable-512.png',
+          'apple-touch-icon.png',
+          'robots.txt',
+        ],
         manifest: {
-          name: 'Scholars Resort',
-          short_name: 'ScholarsResort',
-          description: 'Learn Smart. Score High. Secure Your Future.',
-          theme_color: '#0B1526',
+          id: '/',
+          name: 'Scholars Resort — JAMB/UTME CBT & Study App',
+          short_name: 'Scholars CBT',
+          description: 'Authentic JAMB UTME CBT simulator, offline question bank, and targeted practice app.',
+          theme_color: '#0363C9',
+          background_color: '#07193D',
+          display: 'standalone',
+          orientation: 'portrait-primary',
+          start_url: '/?source=pwa',
+          scope: '/',
           icons: [
             {
-              src: 'scholar.jpg',
+              src: '/icon-192.png',
               sizes: '192x192',
-              type: 'image/jpeg'
+              type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'scholar.jpg',
+              src: '/icon-512.png',
               sizes: '512x512',
-              type: 'image/jpeg'
-            }
-          ]
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/icon-maskable-512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
         },
         workbox: {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,json}'],
           maximumFileSizeToCacheInBytes: 6000000,
           runtimeCaching: [

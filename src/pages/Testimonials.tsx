@@ -194,35 +194,35 @@ export default function Testimonials() {
     }
   };
 
-  const handleDeleteMine = async () => {
+  const handleDeleteMine = () => {
     if (!myReview) return;
-    const confirmed = await confirmAction({
-      title: 'Remove Your Testimony',
-      message: 'Remove your submitted review and suggestions from Scholars Resort?',
-      confirmText: 'Remove',
-      variant: 'destructive'
-    });
-    if (!confirmed) return;
-
-    try {
-      const res = await authFetch(getApiUrl(`/api/testimonials/mine/${myReview.id}`), {
-        method: 'DELETE'
-      });
-      if (res.ok) {
-        toast.success('Your testimony has been removed.');
-        setMyReview(null);
-        setHeadline('');
-        setExperience('');
-        setSuggestions('');
-        setRating(5);
-        setShowForm(true);
-        loadPublic();
-      } else {
-        toast.error('Could not remove your review right now.');
-      }
-    } catch {
-      toast.error('Network error removing review.');
-    }
+    const reviewId = myReview.id;
+    confirmAction(
+      'Remove Your Testimony',
+      'Remove your submitted review and suggestions from Scholars Resort?',
+      async () => {
+        try {
+          const res = await authFetch(getApiUrl(`/api/testimonials/mine/${reviewId}`), {
+            method: 'DELETE'
+          });
+          if (res.ok) {
+            toast.success('Your testimony has been removed.');
+            setMyReview(null);
+            setHeadline('');
+            setExperience('');
+            setSuggestions('');
+            setRating(5);
+            setShowForm(true);
+            loadPublic();
+          } else {
+            toast.error('Could not remove your review right now.');
+          }
+        } catch {
+          toast.error('Network error removing review.');
+        }
+      },
+      { confirmText: 'Remove', destructive: true }
+    );
   };
 
   const filteredReviews = publicReviews.filter((item) => {
@@ -628,7 +628,7 @@ export default function Testimonials() {
       </main>
 
       <Footer />
-      <ConfirmElement />
+      {ConfirmElement}
     </div>
   );
 }

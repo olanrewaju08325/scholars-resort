@@ -470,7 +470,7 @@ export const OfflineCBTEngine: React.FC = () => {
             <p>Connect to internet briefly and download your registered subjects from the Offline Pack Manager.</p>
           </div>
           <Button 
-            onClick={() => navigate('/offline-pack-manager')}
+            onClick={() => navigate('/offline-packs')}
             className="w-full bg-emerald-600 hover:bg-emerald-700 font-bold h-12 text-base text-white shadow-lg"
           >
             Open Offline Pack Manager
@@ -604,7 +604,7 @@ export const OfflineCBTEngine: React.FC = () => {
               </Button>
             ) : (
               <Button
-                onClick={() => navigate('/offline-pack-manager')}
+                onClick={() => navigate('/offline-packs')}
                 variant="outline"
                 className="text-xs h-9 border-slate-700 text-slate-300 hover:bg-slate-800"
               >
@@ -996,7 +996,7 @@ export const OfflineCBTEngine: React.FC = () => {
 
               <Button
                 variant="ghost"
-                onClick={() => navigate('/offline-pack-manager')}
+                onClick={() => navigate('/offline-packs')}
                 className="w-full text-slate-400 hover:text-white text-xs"
               >
                 Return to Offline Pack Manager

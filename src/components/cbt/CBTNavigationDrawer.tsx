@@ -1,18 +1,15 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  X, 
-  Flag, 
-  CheckCircle2, 
-  CircleDot, 
-  HelpCircle, 
-  Send, 
-  ArrowRight, 
-  Layers, 
+import {
+  X,
+  Flag,
+  Check,
+  XCircle,
+  Eye,
+  Circle,
+  Send,
   Grid3X3,
-  Bookmark,
-  ChevronRight,
-  Sparkles
+  Sparkles,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
@@ -206,57 +203,55 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
                 variant="ghost"
                 size="icon"
                 onClick={onClose}
-                className="rounded-full text-muted-foreground hover:text-foreground h-9 w-9"
+                className="rounded-xl text-muted-foreground hover:text-foreground min-h-[44px] min-w-[44px]"
                 aria-label="Close question navigator"
               >
                 <X className="w-5 h-5" />
               </Button>
             </div>
 
-            {/* Progress & Stat Badges */}
+            {/* Progress & Stat Legend (Color + Shape + Icon for Color-Blind Accessibility) */}
             <div className="px-4 md:px-6 py-3 bg-muted/30 border-b border-border space-y-2.5">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span className="text-muted-foreground">Progress Completion</span>
-                <span className="text-primary font-bold">{completionPercentage}% Completed</span>
+                <span className="text-primary font-bold tabular-nums">{completionPercentage}% Completed</span>
               </div>
-              <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
-                <div 
-                  className="h-full bg-gradient-to-r from-emerald-500 to-primary rounded-full transition-all duration-300"
+              <div className="w-full h-2 bg-muted rounded-full overflow-hidden" role="progressbar" aria-valuenow={completionPercentage} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="h-full bg-primary rounded-full transition-all duration-300"
                   style={{ width: `${completionPercentage}%` }}
                 />
               </div>
 
-              {/* Status Legend Pills */}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold border border-emerald-500/20">
-                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 flex items-center justify-center text-[8px] text-white">✓</div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs font-medium text-foreground">
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[3]" aria-hidden="true" />
                   <span>Answered ({answeredCount})</span>
-                </div>
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-bold border border-amber-500/20">
-                  <div className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Eye className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                   <span>Visited ({visitedCount})</span>
-                </div>
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 text-xs font-bold border border-purple-500/20">
-                  <Flag className="w-3 h-3 text-purple-500 fill-purple-500" />
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Flag className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 fill-current" aria-hidden="true" />
                   <span>Flagged ({flaggedCount})</span>
-                </div>
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-muted text-muted-foreground text-xs font-semibold border border-border">
-                  <div className="w-2.5 h-2.5 rounded-full bg-muted-foreground/30" />
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums text-muted-foreground">
+                  <Circle className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Unvisited ({unvisitedCount})</span>
-                </div>
+                </span>
               </div>
             </div>
 
             {/* Quick Actions & Subject Tabs */}
             <div className="px-4 md:px-6 py-2.5 border-b border-border bg-card flex flex-col gap-2">
-              {/* Quick Jump Buttons */}
               <div className="flex flex-wrap items-center gap-2">
                 {unansweredCount > 0 && (
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={handleJumpToFirstUnanswered}
-                    className="h-8 text-xs font-medium border-primary/30 text-primary hover:bg-primary/10"
+                    className="min-h-[40px] text-xs font-medium border-primary/30 text-primary hover:bg-primary/10"
                   >
                     Jump to First Unanswered
                   </Button>
@@ -266,22 +261,22 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
                     size="sm"
                     variant="outline"
                     onClick={handleJumpToFirstFlagged}
-                    className="h-8 text-xs font-medium border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 gap-1"
+                    className="min-h-[40px] text-xs font-medium border-purple-500/40 text-purple-700 dark:text-purple-300 hover:bg-purple-500/10 gap-1.5"
                   >
-                    <Flag className="w-3.5 h-3.5 fill-red-500" />
+                    <Flag className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                     Review Flagged ({flaggedCount})
                   </Button>
                 )}
               </div>
 
-              {/* Subject Tabs Filter (if multiple subjects exist) */}
               {subjects.length > 1 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto py-1 hide-scrollbar">
                   <button
+                    type="button"
                     onClick={() => setSelectedSubjectFilter('ALL')}
-                    className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                    className={`min-h-[40px] px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
                       selectedSubjectFilter === 'ALL'
-                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        ? 'bg-primary text-primary-foreground shadow-xs'
                         : 'bg-muted/70 text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -302,20 +297,21 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
 
                     return (
                       <button
+                        type="button"
                         key={idx}
                         onClick={() => {
                           setSelectedSubjectFilter(subj);
                           if (onSelectSubject) onSelectSubject(subj);
                         }}
-                        className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all ${
+                        className={`min-h-[40px] px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors tabular-nums ${
                           isSelected
-                            ? 'bg-primary text-primary-foreground shadow-sm'
+                            ? 'bg-primary text-primary-foreground shadow-xs'
                             : 'bg-muted/70 text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         <span>{subj}</span>
-                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-primary-foreground/20' : 'bg-muted'}`}>
-                          {subjAnswered}/{subjQuestions.length}
+                        <span className={`text-[10px] ${isSelected ? 'text-primary-foreground/90' : 'text-muted-foreground'}`}>
+                          ({subjAnswered}/{subjQuestions.length})
                         </span>
                       </button>
                     );
@@ -326,46 +322,56 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
 
             {/* Question Grid Area */}
             <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4">
-              {/* Pro Tip Banner */}
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground bg-primary/5 px-3.5 py-2 rounded-xl border border-primary/10">
+              <div className="flex items-center justify-between text-xs text-muted-foreground bg-primary/5 px-3.5 py-2.5 rounded-xl border border-primary/15">
                 <span className="flex items-center gap-2">
-                  <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <Sparkles className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
                   <span>
-                    <strong className="text-primary font-bold">Quick Flag Feature:</strong> Right-click or long-press any question number to flag/unflag instantly!
+                    <strong className="text-primary font-bold">Quick Flag:</strong> Right-click or long-press any question number to flag for review.
                   </span>
                 </span>
               </div>
 
-              <div className="grid grid-cols-6 sm:grid-cols-8 md:grid-cols-10 gap-2.5">
+              <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 gap-2">
                 {displayedQuestionIndices.map(({ q, idx }) => {
                   const isAnswered = !!answers[q.id];
                   const isFlagged = !!flagged[idx];
                   const isVisited = !!visited[idx];
                   const isCurrent = currentIdx === idx;
+                  const practiceCorrect = isPracticeMode && isAnswered ? correctAnswersMap[q.id] : undefined;
 
-                  // Styling logic
-                  let cellClass = "bg-muted/30 border-border text-muted-foreground hover:border-primary/50 hover:bg-muted/60";
-                  
+                  let cellClass = 'bg-muted/30 border-border text-muted-foreground hover:border-primary/50 hover:bg-muted/60';
                   if (isCurrent) {
-                    cellClass = "bg-primary text-primary-foreground font-extrabold border-primary ring-2 ring-primary/40 scale-105 shadow-md";
-                  } else if (isPracticeMode && isAnswered && correctAnswersMap[q.id] !== undefined) {
-                    // In practice mode review
-                    if (correctAnswersMap[q.id]) {
-                      cellClass = "bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300 font-bold";
-                    } else {
-                      cellClass = "bg-red-500/15 border-red-500/40 text-red-600 dark:text-red-300 font-bold";
-                    }
+                    cellClass = 'bg-primary text-primary-foreground font-extrabold border-primary ring-2 ring-primary/40 shadow-sm';
+                  } else if (practiceCorrect === true) {
+                    cellClass = 'bg-emerald-500/15 border-emerald-600/50 text-emerald-700 dark:text-emerald-300 font-bold';
+                  } else if (practiceCorrect === false) {
+                    cellClass = 'bg-rose-500/15 border-rose-600/50 text-rose-700 dark:text-rose-300 font-bold';
                   } else if (isFlagged) {
-                    cellClass = "bg-purple-500/20 border-purple-500/50 text-purple-700 dark:text-purple-300 font-bold";
+                    cellClass = 'bg-purple-500/15 border-purple-500/60 border-2 text-purple-700 dark:text-purple-300 font-bold';
                   } else if (isAnswered) {
-                    cellClass = "bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-300 font-bold";
+                    cellClass = 'bg-emerald-500/15 border-emerald-600/50 text-emerald-800 dark:text-emerald-200 font-bold';
                   } else if (isVisited) {
-                    cellClass = "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 font-semibold";
+                    cellClass = 'bg-amber-500/15 border-amber-500/60 border-dashed border-2 text-amber-800 dark:text-amber-200 font-semibold';
                   }
+
+                  const statusLabel = isCurrent
+                    ? 'Current'
+                    : practiceCorrect === true
+                      ? 'Correct'
+                      : practiceCorrect === false
+                        ? 'Incorrect'
+                        : isAnswered
+                          ? 'Answered'
+                          : isVisited
+                            ? 'Visited'
+                            : 'Unvisited';
 
                   return (
                     <button
+                      type="button"
                       key={idx}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      aria-label={`Question ${idx + 1}, ${statusLabel}${isFlagged ? ', Flagged' : ''}`}
                       onClick={(e) => {
                         if (isLongPressRef.current) {
                           e.preventDefault();
@@ -391,26 +397,24 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
                       onTouchMove={() => {
                         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                       }}
-                      className={`relative aspect-square rounded-xl border text-xs md:text-sm font-semibold flex flex-col items-center justify-center transition-all active:scale-95 select-none ${cellClass}`}
-                      title={`Question ${idx + 1}${isAnswered ? ' (Answered)' : isVisited ? ' (Visited)' : ' (Unvisited)'}${isFlagged ? ' (Flagged)' : ''} - Right-click or Long-press to Quick Flag`}
+                      className={`relative min-h-[44px] aspect-square rounded-xl border text-xs md:text-sm font-semibold tabular-nums flex items-center justify-center transition-colors active:scale-95 select-none ${cellClass}`}
                     >
                       <span>{idx + 1}</span>
 
-                      {/* Small Indicators */}
                       {isFlagged && !isCurrent && (
-                        <div className="absolute top-1 right-1">
-                          <Flag className="w-2.5 h-2.5 text-purple-600 fill-purple-600" />
-                        </div>
+                        <Flag className="w-2.5 h-2.5 absolute top-1 right-1 text-purple-600 dark:text-purple-300 fill-current" aria-hidden="true" />
                       )}
-                      {isAnswered && !isCurrent && !isFlagged && (
-                        <div className="absolute bottom-1 right-1">
-                          <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        </div>
+                      {practiceCorrect === true && !isCurrent && (
+                        <Check className="w-3 h-3 absolute bottom-1 right-1 text-emerald-600 dark:text-emerald-300 stroke-[3]" aria-hidden="true" />
                       )}
-                      {isVisited && !isAnswered && !isCurrent && !isFlagged && (
-                        <div className="absolute bottom-1 right-1">
-                          <div className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                        </div>
+                      {practiceCorrect === false && !isCurrent && (
+                        <XCircle className="w-3 h-3 absolute bottom-1 right-1 text-rose-600 dark:text-rose-300" aria-hidden="true" />
+                      )}
+                      {practiceCorrect === undefined && isAnswered && !isCurrent && (
+                        <Check className="w-3 h-3 absolute bottom-1 right-1 text-emerald-600 dark:text-emerald-300 stroke-[3]" aria-hidden="true" />
+                      )}
+                      {!isAnswered && isVisited && !isCurrent && !isFlagged && (
+                        <Eye className="w-2.5 h-2.5 absolute bottom-1 right-1 text-amber-600 dark:text-amber-300" aria-hidden="true" />
                       )}
                     </button>
                   );
@@ -419,12 +423,12 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
             </div>
 
             {/* Bottom Actions */}
-            <div className="p-3 md:p-4 border-t border-border bg-card flex items-center justify-between gap-3">
+            <div className="p-3 md:p-4 border-t border-border bg-card flex items-center justify-between gap-3 pb-safe">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={onClose}
-                className="h-10 px-4 text-xs font-semibold"
+                className="min-h-[44px] px-4 text-xs sm:text-sm font-semibold"
               >
                 Close Navigator
               </Button>
@@ -436,9 +440,9 @@ export const CBTNavigationDrawer: React.FC<CBTNavigationDrawerProps> = ({
                     onSubmitExam();
                   }}
                   variant="destructive"
-                  className="h-10 px-5 text-xs font-bold gap-1.5 shadow-md"
+                  className="min-h-[44px] px-5 text-xs sm:text-sm font-bold gap-1.5 shadow-md"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4" aria-hidden="true" />
                   Submit Exam
                 </Button>
               )}

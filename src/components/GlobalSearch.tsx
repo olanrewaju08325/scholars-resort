@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Search, Book, FileText, Bookmark, X, Users, Trophy, HelpCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Input } from '@/components/ui/input';
+import { useAuth } from '@/context/AuthContext';
 
 export function GlobalSearch() {
   const [isOpen, setIsOpen] = useState(false);
@@ -10,6 +11,10 @@ export function GlobalSearch() {
   const [results, setResults] = useState<{ type: string, id: string, title: string, subtitle?: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const { user, profile } = useAuth();
+  const AUTHORIZED_ADMIN_EMAILS = ['admitwise2@gmail.com', 'olanrewajuhamilot@gmail.com'];
+  const email = (user?.email || profile?.email || '').toLowerCase().trim();
+  const isAdmin = (profile?.role || '').toLowerCase() === 'admin' || AUTHORIZED_ADMIN_EMAILS.includes(email);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -90,8 +95,8 @@ export function GlobalSearch() {
     else if (result.type === 'subject') navigate('/practice');
     else if (result.type === 'topic') navigate('/practice');
     else if (result.type === 'tournament') navigate('/tournaments');
-    else if (result.type === 'user') navigate('/admin');
-    else if (result.type === 'question') navigate('/admin');
+    else if (result.type === 'user') navigate(isAdmin ? '/scholarresortadmin@benedict?module=students' : '/leaderboard');
+    else if (result.type === 'question') navigate(isAdmin ? '/scholarresortadmin@benedict?module=question-bank-studio' : '/practice');
   };
 
   if (!isOpen) return null;

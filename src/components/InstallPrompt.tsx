@@ -2,67 +2,96 @@ import { useState, useEffect } from 'react';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { motion, AnimatePresence } from 'framer-motion';
+import { usePWAInstall } from '@/hooks/usePWAInstall';
 
 export const InstallPrompt = () => {
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showPrompt, setShowPrompt] = useState(false);
+  const { isInstallable, isInstalled, install } = usePWAInstall();
+  const [hasDwelt, setHasDwelt] = useState(false);
+  const [hasInteracted, setHasInteracted] = useState(false);
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      const ts = Number(localStorage.getItem('pwa_prompt_dismissed_at') || 0);
+      // Cooldown of 7 days before ever showing again
+      return ts > 0 && Date.now() - ts < 7 * 24 * 60 * 60 * 1000;
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-      // Show prompt if user hasn't dismissed it recently
-      const dismissed = localStorage.getItem('pwa_prompt_dismissed');
-      if (!dismissed) {
-        setShowPrompt(true);
-      }
-    };
+    if (isInstalled || dismissed) return;
 
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    const timer = setTimeout(() => setHasDwelt(true), 12000);
+    const markInteraction = () => setHasInteracted(true);
+
+    window.addEventListener('scroll', markInteraction, { once: true, passive: true });
+    window.addEventListener('pointerdown', markInteraction, { once: true, passive: true });
 
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      clearTimeout(timer);
+      window.removeEventListener('scroll', markInteraction);
+      window.removeEventListener('pointerdown', markInteraction);
     };
-  }, []);
+  }, [isInstalled, dismissed]);
+
+  const showPrompt = !isInstalled && !dismissed && isInstallable && hasDwelt && hasInteracted;
 
   const handleInstall = async () => {
-    if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      console.log('User accepted the A2HS prompt');
-    } else {
-      console.log('User dismissed the A2HS prompt');
+    const accepted = await install();
+    if (!accepted) {
+      handleDismiss();
     }
-    setDeferredPrompt(null);
-    setShowPrompt(false);
   };
 
   const handleDismiss = () => {
-    setShowPrompt(false);
-    localStorage.setItem('pwa_prompt_dismissed', 'true');
+    setDismissed(true);
+    try {
+      localStorage.setItem('pwa_prompt_dismissed_at', String(Date.now()));
+    } catch {}
   };
 
   return (
     <AnimatePresence>
       {showPrompt && (
         <motion.div
-          initial={{ opacity: 0, y: 50 }}
+          initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 50 }}
-          className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 bg-card border border-primary/20 shadow-premium shadow-primary/20 rounded-2xl p-4 z-50 flex items-center justify-between"
+          exit={{ opacity: 0, y: 24 }}
+          role="region"
+          aria-label="Install Scholars CBT app"
+          className="fixed bottom-20 md:bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 bg-card border border-border shadow-xl rounded-2xl p-4 z-40 flex items-center justify-between gap-3"
         >
-          <div className="flex flex-col gap-1 mr-4">
-            <h4 className="font-bold font-display text-sm">Install Scholars Resort</h4>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Install our app for offline access, faster loading, and a better mobile experience.
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/icon-192.png"
+              alt="Scholars CBT"
+              className="w-10 h-10 rounded-xl border border-border shrink-0"
+            />
+            <div className="min-w-0">
+              <h4 className="font-bold font-display text-sm text-foreground truncate">
+                Install Scholars CBT
+              </h4>
+              <p className="text-xs text-muted-foreground leading-snug">
+                Fast home-screen launch &amp; offline past questions.
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={handleInstall} className="rounded-full shadow-lg">
-              <Download className="w-4 h-4 mr-1" /> Install
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              onClick={handleInstall}
+              className="min-h-[44px] px-3.5 rounded-xl font-semibold whitespace-nowrap"
+            >
+              <Download className="w-4 h-4 mr-1.5" aria-hidden="true" />
+              Install
             </Button>
-            <Button size="icon" variant="ghost" onClick={handleDismiss} className="rounded-full h-8 w-8 text-muted-foreground hover:text-foreground">
+            <Button
+              size="icon"
+              variant="ghost"
+              onClick={handleDismiss}
+              aria-label="Dismiss install prompt"
+              className="min-w-[44px] min-h-[44px] rounded-xl text-muted-foreground hover:text-foreground"
+            >
               <X className="w-4 h-4" />
             </Button>
           </div>

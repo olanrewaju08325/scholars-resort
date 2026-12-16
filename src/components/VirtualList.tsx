@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, UIEvent } from 'react';
+import React, { useState, useRef, useEffect, type UIEvent } from 'react';
 
 export interface VirtualListProps<T> {
   items: T[];

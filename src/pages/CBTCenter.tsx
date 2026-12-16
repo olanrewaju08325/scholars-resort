@@ -398,55 +398,55 @@ export default function CBTCenter() {
         )}
       </motion.div>
 
-      {/* CBT Device Recommendation Notice */}
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-900/40 via-purple-900/40 to-slate-900/60 border border-blue-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-slate-200 shadow-md">
-        <div className="flex items-start md:items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center shrink-0 border border-blue-500/30">
-            <Monitor className="w-5 h-5" />
+      {/* Device Compatibility Note */}
+      <div className="p-4 rounded-2xl bg-card border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 border border-primary/20">
+            <Monitor className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h4 className="font-bold text-sm text-white flex items-center gap-2">
-              Best CBT Exam Experience Recommendation
-            </h4>
-            <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-              For the most realistic JAMB exam environment—featuring standard desktop keyboard shortcuts (<kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">A</kbd>, <kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">B</kbd>, <kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">C</kbd>, <kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">D</kbd>, <kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">N</kbd>, <kbd className="bg-slate-800 px-1 py-0.5 rounded text-[10px] text-blue-300 font-mono">P</kbd>), full split-screen question navigation, and high-speed multi-subject toggles—we strongly advise using a <strong>Laptop or Desktop Computer</strong>.
+            <h2 className="font-bold text-sm text-foreground">
+              Phone Touch &amp; Desktop Keyboard Ready
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+              Swipe or tap cleanly on your phone, or use official JAMB 8-key shortcuts (<kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">A–D</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">N</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">P</kbd>, <kbd className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">S</kbd>) on a laptop.
             </p>
           </div>
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex gap-2 overflow-x-auto pb-2 hide-scrollbar">
+      <div className="flex gap-2 overflow-x-auto pb-2 hide-scrollbar" role="tablist" aria-label="CBT sections">
         <Button 
           variant={activeTab === 'practice' ? 'default' : 'outline'} 
           onClick={() => setActiveTab('practice')}
-          className="rounded-full"
+          className="rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
         >
-          <Target className="w-4 h-4 mr-2" /> Targeted Practice
+          <Target className="w-4 h-4 mr-2" aria-hidden="true" /> Targeted Practice
         </Button>
         <Button 
           variant={activeTab === 'mocks' ? 'default' : 'outline'} 
           onClick={() => setActiveTab('mocks')}
-          className="rounded-full"
+          className="rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
         >
-          <Timer className="w-4 h-4 mr-2" /> Full Length Mocks
+          <Timer className="w-4 h-4 mr-2" aria-hidden="true" /> Full Length Mocks
         </Button>
         <Button 
           variant={activeTab === 'tournaments' ? 'default' : 'outline'} 
           onClick={() => setActiveTab('tournaments')}
-          className="rounded-full"
+          className="rounded-xl min-h-[44px] whitespace-nowrap shrink-0"
         >
-          <Swords className="w-4 h-4 mr-2" /> National Tournaments
+          <Swords className="w-4 h-4 mr-2" aria-hidden="true" /> National Tournaments
         </Button>
         <Button 
           variant={activeTab === 'history' ? 'default' : 'outline'} 
           onClick={() => setActiveTab('history')}
-          className="rounded-full relative"
+          className="rounded-xl min-h-[44px] whitespace-nowrap shrink-0 tabular-nums"
         >
-          <History className="w-4 h-4 mr-2" /> History & Mistakes
+          <History className="w-4 h-4 mr-2" aria-hidden="true" /> History &amp; Mistakes
           {mistakes.length > 0 && (
-            <span className="ml-1.5 px-2 py-0.5 text-xs bg-rose-500 text-white rounded-full font-bold animate-pulse">
-              {mistakes.length}
+            <span className="ml-2 text-xs font-bold opacity-90">
+              ({mistakes.length})
             </span>
           )}
         </Button>

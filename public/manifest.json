@@ -1,28 +1,33 @@
 {
-  "short_name": "ScholarsResort",
-  "name": "Scholars Resort — JAMB/UTME CBT & AI Platform",
-  "description": "Comprehensive CBT Master Engine, Offline Question Bank, and Adaptive AI Tutor for JAMB/UTME Candidates.",
+  "id": "/",
+  "name": "Scholars Resort — JAMB/UTME CBT & Study App",
+  "short_name": "Scholars CBT",
+  "description": "Authentic JAMB UTME CBT simulator, offline question bank, and targeted practice app.",
   "icons": [
-    {
-      "src": "/favicon.ico",
-      "sizes": "64x64 32x32 24x24 16x16",
-      "type": "image/x-icon"
-    },
     {
       "src": "/icon-192.png",
       "type": "image/png",
-      "sizes": "192x192"
+      "sizes": "192x192",
+      "purpose": "any"
     },
     {
       "src": "/icon-512.png",
       "type": "image/png",
-      "sizes": "512x512"
+      "sizes": "512x512",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
     }
   ],
-  "start_url": "/",
-  "background_color": "#0B1526",
+  "start_url": "/?source=pwa",
+  "background_color": "#07193D",
   "theme_color": "#0363C9",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "scope": "/"
+  "scope": "/",
+  "categories": ["education", "productivity"]
 }

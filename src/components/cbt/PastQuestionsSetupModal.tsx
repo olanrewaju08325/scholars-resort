@@ -97,7 +97,7 @@ export const PastQuestionsSetupModal: React.FC<PastQuestionsSetupModalProps> = (
           count: questionCount
         });
       } else if (drillMode === 'practice') {
-        navigate('/practice-session', {
+        navigate('/practice/session', {
           state: {
             mode: 'past_questions',
             subjectName: selectedSubject,
