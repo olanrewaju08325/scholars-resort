@@ -1693,14 +1693,28 @@ app.post('/api/manual-payments/submit', verifyUserToken, async (req, res) => {
     console.warn('[Local Payment Store Notice]:', err);
   }
 
-  // 2. Save to Supabase manual_payments using schema-safe insert
+  // 2. Save to Supabase manual_payments (with fallback to core columns if optional columns aren't migrated yet)
   try {
-    const { error: sbErr } = await supabase.from('manual_payments').insert({
+    let { error: sbErr } = await supabase.from('manual_payments').insert({
       user_id: targetUserId,
       amount: paymentRecord.amount,
       proof_image_url: proofUrl,
-      status: 'pending'
+      status: 'pending',
+      plan_id: paymentRecord.plan_id,
+      device_mode: paymentRecord.device_mode,
+      user_email: paymentRecord.user_email,
+      user_name: paymentRecord.user_name,
+      notes: paymentRecord.notes
     });
+    if (sbErr) {
+      const retry = await supabase.from('manual_payments').insert({
+        user_id: targetUserId,
+        amount: paymentRecord.amount,
+        proof_image_url: proofUrl,
+        status: 'pending'
+      });
+      sbErr = retry.error;
+    }
     if (sbErr) {
       console.warn('[Supabase manual_payments insert notice]:', sbErr.message);
     }
@@ -12648,6 +12662,69 @@ app.post('/api/user/study-goal', verifyUserToken, express.json(), async (req, re
   }
 });
 
+// Student weak-topic performance summary for AI Adaptive Mock setup
+app.get('/api/users/:id/performance-summary', verifyUserToken, async (req: any, res) => {
+  try {
+    const requestedId = String(req.params.id || '').trim();
+    const callerId = String(req.user?.id || '');
+    const targetId = requestedId || callerId;
+    if (callerId && requestedId && callerId !== requestedId && !isAuthorizedAdminUser(req.user)) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
+    }
+
+    let weakTopics: string[] = [];
+    let totalAnswered = 0;
+    let totalCorrect = 0;
+
+    try {
+      const agg = await queryPostgres(
+        `SELECT
+           COALESCE(s.name, 'General') AS subject_name,
+           COALESCE(t.name, 'Core Concepts') AS topic_name,
+           COUNT(*)::int AS attempts,
+           SUM(CASE WHEN sa.is_correct THEN 1 ELSE 0 END)::int AS correct_cnt
+         FROM public.session_answers sa
+         JOIN public.questions q ON q.id = sa.question_id
+         LEFT JOIN public.subjects s ON s.id = q.subject_id
+         LEFT JOIN public.topics t ON t.id = q.topic_id
+         WHERE sa.user_id = $1
+         GROUP BY s.name, t.name
+         ORDER BY (SUM(CASE WHEN sa.is_correct THEN 1 ELSE 0 END)::float / GREATEST(COUNT(*), 1)) ASC, COUNT(*) DESC
+         LIMIT 6`,
+        [targetId]
+      );
+      for (const row of agg.rows || []) {
+        totalAnswered += Number(row.attempts || 0);
+        totalCorrect += Number(row.correct_cnt || 0);
+        const acc = row.attempts > 0 ? Math.round((row.correct_cnt / row.attempts) * 100) : 0;
+        if (acc < 75) {
+          weakTopics.push(`${row.subject_name}: ${row.topic_name}`);
+        }
+      }
+    } catch (_) {
+      const scoped = getScopedSupabaseClient(req);
+      const { data: ans } = await scoped
+        .from('session_answers')
+        .select('is_correct')
+        .eq('user_id', targetId)
+        .limit(200);
+      totalAnswered = (ans || []).length;
+      totalCorrect = (ans || []).filter((a: any) => a.is_correct).length;
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        weakTopics,
+        totalAnswered,
+        accuracy: totalAnswered > 0 ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load performance summary.' });
+  }
+});
+
 // ─── SUPABASE ACTIVITY KEEPALIVE CRON ENDPOINT ───
 // Executes real lightweight read-only probes against PostgREST, GoTrue Auth, and Postgres pooler
 // so scheduled cron pings (Vercel Cron / GitHub Actions) prevent free-tier auto-pausing.
@@ -12733,10 +12810,11 @@ app.get('/api/testimonials', async (req, res) => {
     let rows: any[] = [];
     let totalApproved = 0;
     let averageRating = 5.0;
+    let loadedFromPg = false;
 
-    if (pgPool) {
+    try {
       const [listRes, statsRes] = await Promise.all([
-        pgPool.query(
+        queryPostgres(
           `SELECT id, author_name, author_role, target_course, rating, headline, experience, featured, created_at
            FROM public.testimonials
            WHERE status = 'approved'
@@ -12744,7 +12822,7 @@ app.get('/api/testimonials', async (req, res) => {
            LIMIT $1`,
           [limit]
         ),
-        pgPool.query(
+        queryPostgres(
           `SELECT COUNT(*)::int AS total_approved, COALESCE(ROUND(AVG(rating)::numeric, 1), 5.0)::float AS avg_rating
            FROM public.testimonials
            WHERE status = 'approved'`
@@ -12753,7 +12831,12 @@ app.get('/api/testimonials', async (req, res) => {
       rows = listRes.rows || [];
       totalApproved = Number(statsRes.rows?.[0]?.total_approved || 0);
       averageRating = totalApproved > 0 ? Number(statsRes.rows?.[0]?.avg_rating || 5.0) : 5.0;
-    } else {
+      loadedFromPg = true;
+    } catch (pgErr: any) {
+      console.warn('[GET /api/testimonials PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!loadedFromPg) {
       const { data, error } = await supabase
         .from('testimonials')
         .select('id, author_name, author_role, target_course, rating, headline, experience, featured, created_at')
@@ -12777,7 +12860,7 @@ app.get('/api/testimonials', async (req, res) => {
     });
   } catch (err: any) {
     console.error('[GET /api/testimonials Error]', err?.message);
-    return res.status(500).json({ success: false, error: 'Failed to load testimonials.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load testimonials.' });
   }
 });
 
@@ -12786,9 +12869,10 @@ app.get('/api/testimonials/mine', verifyUserToken, async (req: any, res) => {
   try {
     const userId = req.user.id;
     let items: any[] = [];
+    let loadedFromPg = false;
 
-    if (pgPool) {
-      const r = await pgPool.query(
+    try {
+      const r = await queryPostgres(
         `SELECT id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, admin_note, created_at, updated_at
          FROM public.testimonials
          WHERE user_id = $1
@@ -12797,8 +12881,14 @@ app.get('/api/testimonials/mine', verifyUserToken, async (req: any, res) => {
         [userId]
       );
       items = r.rows || [];
-    } else {
-      const { data, error } = await supabase
+      loadedFromPg = true;
+    } catch (pgErr: any) {
+      console.warn('[GET /api/testimonials/mine PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!loadedFromPg) {
+      const scoped = getScopedSupabaseClient(req);
+      const { data, error } = await scoped
         .from('testimonials')
         .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, admin_note, created_at, updated_at')
         .eq('user_id', userId)
@@ -12811,7 +12901,7 @@ app.get('/api/testimonials/mine', verifyUserToken, async (req: any, res) => {
     return res.json({ success: true, testimonials: items });
   } catch (err: any) {
     console.error('[GET /api/testimonials/mine Error]', err?.message);
-    return res.status(500).json({ success: false, error: 'Failed to load your review.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load your review.' });
   }
 });
 
@@ -12819,6 +12909,7 @@ app.get('/api/testimonials/mine', verifyUserToken, async (req: any, res) => {
 app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
   try {
     const userId = req.user.id;
+    const userEmail = req.user.email || `${userId}@scholarsresort.com`;
     const body = req.body || {};
 
     const rating = Math.trunc(Number(body.rating));
@@ -12842,17 +12933,8 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
       return res.status(400).json({ success: false, error: 'Suggestions must be 800 characters or fewer.' });
     }
 
-    // Derive verified name from profile
-    let profileName = '';
-    if (pgPool) {
-      const pRes = await pgPool.query('SELECT full_name, email FROM public.profiles WHERE id = $1 LIMIT 1', [userId]);
-      profileName = pRes.rows?.[0]?.full_name || '';
-    } else {
-      const { data: pData } = await supabase.from('profiles').select('full_name').eq('id', userId).maybeSingle();
-      profileName = pData?.full_name || '';
-    }
     const requestedName = String(body.author_name || '').replace(/\s+/g, ' ').trim();
-    const authorName = (requestedName || profileName || 'Verified Scholar').slice(0, 80);
+    const fallbackName = String(req.user?.user_metadata?.full_name || userEmail.split('@')[0] || 'Verified Scholar').trim();
 
     // Check admin moderation policy setting
     const configSetting = await getStoredSetting('testimonials_config', { requireApproval: false });
@@ -12861,15 +12943,28 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
     const screen = screenTestimonialSubmission(headline, experience, rating);
     const nextStatus = (!requireApproval && screen.clean) ? 'approved' : 'pending';
 
-    // Check if user already submitted a testimonial (update it cleanly to avoid spam duplicates)
     let savedRow: any = null;
-    if (pgPool) {
-      const existingRes = await pgPool.query(
+    let savedViaPg = false;
+
+    try {
+      // Ensure user exists in public.profiles so foreign key testimonials_user_id_fkey never fails for newer/migrated accounts
+      await queryPostgres(
+        `INSERT INTO public.profiles (id, full_name, email, role)
+         VALUES ($1, $2, $3, 'student')
+         ON CONFLICT (id) DO NOTHING`,
+        [userId, (requestedName || fallbackName).slice(0, 80), userEmail]
+      );
+
+      const pRes = await queryPostgres('SELECT full_name FROM public.profiles WHERE id = $1 LIMIT 1', [userId]);
+      const profileName = pRes.rows?.[0]?.full_name || '';
+      const authorName = (requestedName || profileName || fallbackName || 'Verified Scholar').slice(0, 80);
+
+      const existingRes = await queryPostgres(
         'SELECT id FROM public.testimonials WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
         [userId]
       );
       if (existingRes.rows?.length > 0) {
-        const updateRes = await pgPool.query(
+        const updateRes = await queryPostgres(
           `UPDATE public.testimonials
            SET author_name = $1, author_role = $2, target_course = $3, rating = $4,
                headline = $5, experience = $6, suggestions = $7, status = $8, updated_at = NOW()
@@ -12879,7 +12974,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
         );
         savedRow = updateRes.rows[0];
       } else {
-        const insertRes = await pgPool.query(
+        const insertRes = await queryPostgres(
           `INSERT INTO public.testimonials (user_id, author_name, author_role, target_course, rating, headline, experience, suggestions, status)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            RETURNING id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at`,
@@ -12887,8 +12982,25 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
         );
         savedRow = insertRes.rows[0];
       }
-    } else {
-      const { data: existingList } = await supabase
+      savedViaPg = true;
+    } catch (pgErr: any) {
+      console.warn('[POST /api/testimonials PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!savedViaPg) {
+      const scoped = getScopedSupabaseClient(req);
+      const authorName = (requestedName || fallbackName || 'Verified Scholar').slice(0, 80);
+      await scoped.from('profiles').upsert({
+        id: userId,
+        full_name: authorName,
+        email: userEmail,
+        role: 'student'
+      }, { onConflict: 'id', ignoreDuplicates: true }).catch(() => null);
+
+      const hasServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SERVICE_ROLE_KEY);
+      const rlsSafeStatus = hasServiceRole ? nextStatus : 'pending';
+
+      const { data: existingList } = await scoped
         .from('testimonials')
         .select('id')
         .eq('user_id', userId)
@@ -12896,7 +13008,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
         .limit(1);
 
       if (existingList && existingList.length > 0) {
-        const { data: updated, error: updErr } = await supabase
+        const { data: updated, error: updErr } = await scoped
           .from('testimonials')
           .update({
             author_name: authorName,
@@ -12906,7 +13018,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
             headline,
             experience,
             suggestions: suggestions || null,
-            status: nextStatus,
+            status: rlsSafeStatus,
             updated_at: new Date().toISOString()
           })
           .eq('id', existingList[0].id)
@@ -12916,7 +13028,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
         if (updErr) throw updErr;
         savedRow = updated;
       } else {
-        const { data: inserted, error: insErr } = await supabase
+        const { data: inserted, error: insErr } = await scoped
           .from('testimonials')
           .insert({
             user_id: userId,
@@ -12927,7 +13039,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
             headline,
             experience,
             suggestions: suggestions || null,
-            status: nextStatus
+            status: rlsSafeStatus
           })
           .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at')
           .single();
@@ -12936,7 +13048,8 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
       }
     }
 
-    const message = nextStatus === 'approved'
+    const effectiveStatus = savedRow?.status || nextStatus;
+    const message = effectiveStatus === 'approved'
       ? 'Thank you! Your testimonial is live, and any improvement notes have been sent privately to our team.'
       : 'Thank you! Your review and improvement suggestions have been received and sent to our team for review.';
 
@@ -12947,7 +13060,7 @@ app.post('/api/testimonials', verifyUserToken, async (req: any, res) => {
     });
   } catch (err: any) {
     console.error('[POST /api/testimonials Error]', err?.message);
-    return res.status(500).json({ success: false, error: 'Could not save your review right now.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Could not save your review right now.' });
   }
 });
 
@@ -12958,16 +13071,23 @@ app.delete('/api/testimonials/mine/:id', verifyUserToken, async (req: any, res) 
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'Review ID is required.' });
 
-    if (pgPool) {
-      await pgPool.query('DELETE FROM public.testimonials WHERE id = $1 AND user_id = $2', [id, userId]);
-    } else {
-      const { error } = await supabase.from('testimonials').delete().eq('id', id).eq('user_id', userId);
+    let deletedViaPg = false;
+    try {
+      await queryPostgres('DELETE FROM public.testimonials WHERE id = $1 AND user_id = $2', [id, userId]);
+      deletedViaPg = true;
+    } catch (pgErr: any) {
+      console.warn('[DELETE /api/testimonials/mine PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!deletedViaPg) {
+      const scoped = getScopedSupabaseClient(req);
+      const { error } = await scoped.from('testimonials').delete().eq('id', id).eq('user_id', userId);
       if (error) throw error;
     }
 
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: 'Failed to delete review.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete review.' });
   }
 });
 
@@ -12976,9 +13096,10 @@ app.get('/api/testimonials/admin/all', verifyAdminToken, async (req, res) => {
   try {
     const configSetting = await getStoredSetting('testimonials_config', { requireApproval: false });
     let items: any[] = [];
+    let loadedFromPg = false;
 
-    if (pgPool) {
-      const r = await pgPool.query(
+    try {
+      const r = await queryPostgres(
         `SELECT t.*, p.email AS user_email
          FROM public.testimonials t
          LEFT JOIN public.profiles p ON p.id = t.user_id
@@ -12988,8 +13109,14 @@ app.get('/api/testimonials/admin/all', verifyAdminToken, async (req, res) => {
            t.created_at DESC`
       );
       items = r.rows || [];
-    } else {
-      const { data, error } = await supabase
+      loadedFromPg = true;
+    } catch (pgErr: any) {
+      console.warn('[GET /api/testimonials/admin/all PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!loadedFromPg) {
+      const scoped = getScopedSupabaseClient(req);
+      const { data, error } = await scoped
         .from('testimonials')
         .select('*')
         .order('created_at', { ascending: false });
@@ -13004,7 +13131,7 @@ app.get('/api/testimonials/admin/all', verifyAdminToken, async (req, res) => {
     });
   } catch (err: any) {
     console.error('[GET /api/testimonials/admin/all Error]', err?.message);
-    return res.status(500).json({ success: false, error: 'Failed to load testimonials queue.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load testimonials queue.' });
   }
 });
 
@@ -13020,7 +13147,9 @@ app.patch('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => {
     }
 
     let updated: any = null;
-    if (pgPool) {
+    let updatedViaPg = false;
+
+    try {
       const sets: string[] = ['updated_at = NOW()'];
       const vals: any[] = [];
       let idx = 1;
@@ -13029,15 +13158,21 @@ app.patch('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => {
       if (admin_note !== undefined) { sets.push(`admin_note = $${idx++}`); vals.push(admin_note ? String(admin_note).slice(0, 500) : null); }
       vals.push(id);
       const q = `UPDATE public.testimonials SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`;
-      const r = await pgPool.query(q, vals);
+      const r = await queryPostgres(q, vals);
       if (r.rows.length === 0) return res.status(404).json({ success: false, error: 'Testimonial not found.' });
       updated = r.rows[0];
-    } else {
+      updatedViaPg = true;
+    } catch (pgErr: any) {
+      console.warn('[PATCH /api/testimonials/admin PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!updatedViaPg) {
+      const scoped = getScopedSupabaseClient(req);
       const patch: Record<string, any> = { updated_at: new Date().toISOString() };
       if (status !== undefined) patch.status = status;
       if (featured !== undefined) patch.featured = Boolean(featured);
       if (admin_note !== undefined) patch.admin_note = admin_note ? String(admin_note).slice(0, 500) : null;
-      const { data, error } = await supabase.from('testimonials').update(patch).eq('id', id).select('*').single();
+      const { data, error } = await scoped.from('testimonials').update(patch).eq('id', id).select('*').single();
       if (error) throw error;
       updated = data;
     }
@@ -13045,7 +13180,7 @@ app.patch('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => {
     return res.json({ success: true, testimonial: updated });
   } catch (err: any) {
     console.error('[PATCH /api/testimonials/admin/:id Error]', err?.message);
-    return res.status(500).json({ success: false, error: 'Failed to update testimonial.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update testimonial.' });
   }
 });
 
@@ -13055,16 +13190,23 @@ app.delete('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => 
     const { id } = req.params;
     if (!id) return res.status(400).json({ success: false, error: 'Testimonial ID is required.' });
 
-    if (pgPool) {
-      await pgPool.query('DELETE FROM public.testimonials WHERE id = $1', [id]);
-    } else {
-      const { error } = await supabase.from('testimonials').delete().eq('id', id);
+    let deletedViaPg = false;
+    try {
+      await queryPostgres('DELETE FROM public.testimonials WHERE id = $1', [id]);
+      deletedViaPg = true;
+    } catch (pgErr: any) {
+      console.warn('[DELETE /api/testimonials/admin PG fallback notice]:', pgErr?.message);
+    }
+
+    if (!deletedViaPg) {
+      const scoped = getScopedSupabaseClient(req);
+      const { error } = await scoped.from('testimonials').delete().eq('id', id);
       if (error) throw error;
     }
 
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: 'Failed to delete testimonial.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete testimonial.' });
   }
 });
 
@@ -13072,13 +13214,10 @@ app.delete('/api/testimonials/admin/:id', verifyAdminToken, async (req, res) => 
 app.post('/api/testimonials/admin/settings', verifyAdminToken, async (req, res) => {
   try {
     const requireApproval = Boolean(req.body?.requireApproval);
-    const saved = await saveStoredSetting('testimonials_config', { requireApproval });
-    if (!saved) {
-      return res.status(500).json({ success: false, error: 'Failed to persist moderation setting.' });
-    }
+    await setStoredSetting('testimonials_config', { requireApproval });
     return res.json({ success: true, config: { requireApproval } });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: 'Failed to save moderation setting.' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to save moderation setting.' });
   }
 });
 

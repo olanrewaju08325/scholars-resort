@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { supabase } from '@/lib/supabase';
 import { authFetch } from '@/lib/apiAuth';
 import { getApiUrl } from '@/lib/utils';
 import { useConfirm } from '@/hooks/useConfirm';
@@ -47,17 +48,29 @@ export const TestimonialsTab = () => {
     setLoading(true);
     try {
       const res = await authFetch(getApiUrl('/api/testimonials/admin/all'));
-      const json = await res.json();
-      if (!res.ok || !json?.success) {
-        toast.error(json?.error || 'Could not load student testimonials.');
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setItems(Array.isArray(json.testimonials) ? json.testimonials : []);
+        if (json.config) {
+          setRequireApproval(Boolean(json.config.requireApproval));
+        }
         return;
       }
-      setItems(Array.isArray(json.testimonials) ? json.testimonials : []);
-      if (json.config) {
-        setRequireApproval(Boolean(json.config.requireApproval));
+
+      const [{ data: rows, error }, { data: settingRow }] = await Promise.all([
+        supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
+        supabase.from('admin_settings').select('setting_value').eq('setting_key', 'testimonials_config').maybeSingle()
+      ]);
+      if (error) throw error;
+      setItems((rows || []) as AdminTestimonial[]);
+      if (settingRow?.setting_value) {
+        const val = typeof settingRow.setting_value === 'string'
+          ? JSON.parse(settingRow.setting_value)
+          : settingRow.setting_value;
+        setRequireApproval(Boolean(val?.requireApproval));
       }
-    } catch {
-      toast.error('Network error while loading testimonials.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not load student testimonials.');
     } finally {
       setLoading(false);
     }
@@ -76,10 +89,14 @@ export const TestimonialsTab = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ requireApproval: nextVal })
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
-        toast.error(json?.error || 'Could not update moderation setting.');
-        return;
+        const { error } = await supabase.from('admin_settings').upsert({
+          setting_key: 'testimonials_config',
+          setting_value: { requireApproval: nextVal },
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'setting_key' });
+        if (error) throw error;
       }
       setRequireApproval(nextVal);
       toast.success(
@@ -102,15 +119,22 @@ export const TestimonialsTab = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
+      let updatedItem = json?.testimonial;
       if (!res.ok || !json?.success) {
-        toast.error(json?.error || 'Update failed.');
-        return;
+        const { data, error } = await supabase
+          .from('testimonials')
+          .update({ ...patch, updated_at: new Date().toISOString() })
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (error) throw error;
+        updatedItem = data;
       }
-      setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...json.testimonial } : item)));
+      setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...updatedItem } : item)));
       toast.success('Testimonial updated.');
-    } catch {
-      toast.error('Network error updating testimonial.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Update failed.');
     } finally {
       setBusyId(null);
     }
@@ -126,14 +150,14 @@ export const TestimonialsTab = () => {
           const res = await authFetch(getApiUrl(`/api/testimonials/admin/${id}`), {
             method: 'DELETE'
           });
-          if (res.ok) {
-            setItems((prev) => prev.filter((item) => item.id !== id));
-            toast.success('Testimonial deleted.');
-          } else {
-            toast.error('Failed to delete testimonial.');
+          if (!res.ok) {
+            const { error } = await supabase.from('testimonials').delete().eq('id', id);
+            if (error) throw error;
           }
+          setItems((prev) => prev.filter((item) => item.id !== id));
+          toast.success('Testimonial deleted.');
         } catch {
-          toast.error('Network error deleting testimonial.');
+          toast.error('Failed to delete testimonial.');
         } finally {
           setBusyId(null);
         }

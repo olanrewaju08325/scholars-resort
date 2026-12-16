@@ -303,7 +303,6 @@ export const uploadMaterialFile = async (options: FileUploadOptions): Promise<Fi
   const newMaterialId = `mat_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   try {
     await supabase.from('materials').insert({
-      id: newMaterialId,
       title,
       description: description || '',
       subject_id: subjectId || null,

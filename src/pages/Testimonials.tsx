@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/context/AuthContext';
+import { supabase } from '@/lib/supabase';
 import { authFetch } from '@/lib/apiAuth';
 import { getApiUrl } from '@/lib/utils';
 import { useConfirm } from '@/hooks/useConfirm';
@@ -88,12 +89,50 @@ export default function Testimonials() {
               averageRating: Number(json.stats.averageRating || 5.0)
             });
           }
+          return;
         }
       }
+      throw new Error('Fallback to Supabase');
     } catch {
-      toast.error('Unable to load testimonies right now.');
+      try {
+        const { data, error } = await supabase
+          .from('testimonials')
+          .select('id, author_name, author_role, target_course, rating, headline, experience, featured, created_at')
+          .eq('status', 'approved')
+          .order('featured', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(60);
+        if (error) throw error;
+        const rows = (data || []) as PublicTestimonial[];
+        setPublicReviews(rows);
+        const avg = rows.length > 0
+          ? Number((rows.reduce((sum, r) => sum + Number(r.rating || 5), 0) / rows.length).toFixed(1))
+          : 5.0;
+        setStats({ totalApproved: rows.length, averageRating: avg });
+      } catch {
+        toast.error('Unable to load testimonies right now.');
+      }
     } finally {
       setLoadingPublic(false);
+    }
+  };
+
+  const applyExistingMine = (existing?: MyTestimonial | null) => {
+    if (existing) {
+      setMyReview(existing);
+      setAuthorName(existing.author_name || profile?.full_name || '');
+      setAuthorRole(existing.author_role || 'UTME Candidate');
+      setTargetCourse(existing.target_course || '');
+      setRating(Number(existing.rating || 5));
+      setHeadline(existing.headline || '');
+      setExperience(existing.experience || '');
+      setSuggestions(existing.suggestions || '');
+      setShowForm(false);
+    } else {
+      setMyReview(null);
+      setAuthorName(profile?.full_name || '');
+      setTargetCourse(profile?.target_course || '');
+      setShowForm(true);
     }
   };
 
@@ -107,26 +146,24 @@ export default function Testimonials() {
       const res = await authFetch(getApiUrl('/api/testimonials/mine'));
       if (res.ok) {
         const json = await res.json();
-        const existing: MyTestimonial | undefined = json?.testimonials?.[0];
-        if (existing) {
-          setMyReview(existing);
-          setAuthorName(existing.author_name || profile?.full_name || '');
-          setAuthorRole(existing.author_role || 'UTME Candidate');
-          setTargetCourse(existing.target_course || '');
-          setRating(Number(existing.rating || 5));
-          setHeadline(existing.headline || '');
-          setExperience(existing.experience || '');
-          setSuggestions(existing.suggestions || '');
-          setShowForm(false);
-        } else {
-          setMyReview(null);
-          setAuthorName(profile?.full_name || '');
-          setTargetCourse(profile?.target_course || '');
-          setShowForm(true);
+        if (json?.success) {
+          applyExistingMine(json?.testimonials?.[0]);
+          return;
         }
       }
+      throw new Error('Fallback to Supabase');
     } catch {
-      // Ignore silent failure
+      try {
+        const { data } = await supabase
+          .from('testimonials')
+          .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, admin_note, created_at, updated_at')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1);
+        applyExistingMine((data?.[0] as MyTestimonial) || null);
+      } catch {
+        // Keep form available
+      }
     } finally {
       setLoadingMine(false);
     }
@@ -162,40 +199,102 @@ export default function Testimonials() {
       return;
     }
 
+    const payload = {
+      author_name: (authorName.trim() || profile?.full_name || user.email?.split('@')[0] || 'Verified Scholar').slice(0, 80),
+      author_role: authorRole,
+      target_course: targetCourse.trim() || null,
+      rating,
+      headline: headline.trim(),
+      experience: experience.trim(),
+      suggestions: suggestions.trim() || null
+    };
+
     setSubmitting(true);
     try {
       const res = await authFetch(getApiUrl('/api/testimonials'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          author_name: authorName.trim(),
-          author_role: authorRole,
-          target_course: targetCourse.trim(),
-          rating,
-          headline: headline.trim(),
-          experience: experience.trim(),
-          suggestions: suggestions.trim()
-        })
+        body: JSON.stringify(payload)
       });
-      const json = await res.json();
-      if (!res.ok || !json?.success) {
-        toast.error(json?.error || 'Could not save your review.');
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        toast.success(json.message || 'Review saved!');
+        setMyReview(json.testimonial);
+        setShowForm(false);
+        loadPublic();
         return;
       }
 
-      toast.success(json.message || 'Review saved!');
-      setMyReview(json.testimonial);
+      // If client-side validation error (400), show directly without falling back
+      if (res.status === 400 && json?.error) {
+        toast.error(json.error);
+        return;
+      }
+
+      // Otherwise fallback cleanly to direct Supabase write (ensuring profiles row exists first)
+      await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: user.id,
+            full_name: payload.author_name,
+            email: user.email || `${user.id}@scholarsresort.com`,
+            role: 'student'
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
+
+      const { data: existingRows } = await supabase
+        .from('testimonials')
+        .select('id')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      let savedDirect: any = null;
+      if (existingRows && existingRows.length > 0) {
+        const { data: updData, error: updErr } = await supabase
+          .from('testimonials')
+          .update({
+            ...payload,
+            status: 'pending',
+            featured: false,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', existingRows[0].id)
+          .eq('user_id', user.id)
+          .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at')
+          .single();
+        if (updErr) throw updErr;
+        savedDirect = updData;
+      } else {
+        const { data: insData, error: insErr } = await supabase
+          .from('testimonials')
+          .insert({
+            user_id: user.id,
+            ...payload,
+            status: 'pending',
+            featured: false
+          })
+          .select('id, author_name, author_role, target_course, rating, headline, experience, suggestions, status, featured, created_at, updated_at')
+          .single();
+        if (insErr) throw insErr;
+        savedDirect = insData;
+      }
+
+      toast.success('Thank you! Your testimony and suggestions were saved and queued for approval.');
+      setMyReview(savedDirect);
       setShowForm(false);
       loadPublic();
-    } catch {
-      toast.error('Network error while saving your review. Please try again.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to save your review right now. Please try again.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDeleteMine = () => {
-    if (!myReview) return;
+    if (!myReview || !user) return;
     const reviewId = myReview.id;
     confirmAction(
       'Remove Your Testimony',
@@ -205,20 +304,20 @@ export default function Testimonials() {
           const res = await authFetch(getApiUrl(`/api/testimonials/mine/${reviewId}`), {
             method: 'DELETE'
           });
-          if (res.ok) {
-            toast.success('Your testimony has been removed.');
-            setMyReview(null);
-            setHeadline('');
-            setExperience('');
-            setSuggestions('');
-            setRating(5);
-            setShowForm(true);
-            loadPublic();
-          } else {
-            toast.error('Could not remove your review right now.');
+          if (!res.ok) {
+            const { error } = await supabase.from('testimonials').delete().eq('id', reviewId).eq('user_id', user.id);
+            if (error) throw error;
           }
+          toast.success('Your testimony has been removed.');
+          setMyReview(null);
+          setHeadline('');
+          setExperience('');
+          setSuggestions('');
+          setRating(5);
+          setShowForm(true);
+          loadPublic();
         } catch {
-          toast.error('Network error removing review.');
+          toast.error('Could not remove your review right now.');
         }
       },
       { confirmText: 'Remove', destructive: true }
