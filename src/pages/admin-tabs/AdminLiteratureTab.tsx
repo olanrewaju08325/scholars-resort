@@ -12,9 +12,11 @@ import {
   fetchRecommendedTextsExamConfig,
   saveRecommendedTextsExamConfig,
   generateNovelQuestionsWithAI,
+  analyzeAndSaveRecommendedText,
   type RecommendedTextsExamConfig,
   DEFAULT_RECOMMENDED_TEXTS_CONFIG
 } from '@/services/novelService';
+import { extractDocumentWithOcrOrText } from '@/lib/pdfExtractor';
 import type { LiteratureBook, NovelChapter, NovelQuestion } from '@/data/jambNovelsData';
 import { DeleteConfirmationDialog } from '@/components/DeleteConfirmationDialog';
 import { VirtualList } from '@/components/VirtualList';
@@ -26,7 +28,7 @@ import { toast } from 'sonner';
 
 export const AdminLiteratureTab = () => {
   const [books, setBooks] = useState<LiteratureBook[]>([]);
-  const [selectedBookId, setSelectedBookId] = useState<string>('the-life-changer');
+  const [selectedBookId, setSelectedBookId] = useState<string>('');
   const [selectedChapterId, setSelectedChapterId] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -92,6 +94,28 @@ export const AdminLiteratureTab = () => {
   const [aiFocusType, setAiFocusType] = useState('comprehensive');
   const [generatingAi, setGeneratingAi] = useState(false);
   const [generatedQuestionsPreview, setGeneratedQuestionsPreview] = useState<NovelQuestion[]>([]);
+
+  // Full Recommended Textbook Upload & AI Analyzer Modal State
+  const [analyzerModalOpen, setAnalyzerModalOpen] = useState(false);
+  const [analyzerTitle, setAnalyzerTitle] = useState('');
+  const [analyzerAuthor, setAnalyzerAuthor] = useState('');
+  const [analyzerSubject, setAnalyzerSubject] = useState<'Use of English' | 'Literature in English'>('Use of English');
+  const [analyzerGenre, setAnalyzerGenre] = useState('Compulsory UTME Novel');
+  const [analyzerDesc, setAnalyzerDesc] = useState('');
+  const [analyzerRawText, setAnalyzerRawText] = useState('');
+  const [analyzerPdfUrl, setAnalyzerPdfUrl] = useState('');
+  const [analyzerFileName, setAnalyzerFileName] = useState('');
+  const [analyzerExtracting, setAnalyzerExtracting] = useState(false);
+  const [analyzerQCount, setAnalyzerQCount] = useState(15);
+  const [analyzerSetActiveEnglish, setAnalyzerSetActiveEnglish] = useState(true);
+  const [analyzerPublishToBank, setAnalyzerPublishToBank] = useState(true);
+  const [analyzingBook, setAnalyzingBook] = useState(false);
+  const [analyzerResult, setAnalyzerResult] = useState<{
+    book: LiteratureBook;
+    chaptersCount: number;
+    questionsCount: number;
+    modelUsed?: string;
+  } | null>(null);
 
   // Manual Custom Question Authoring Modal (Without AI)
   const [customQModalOpen, setCustomQModalOpen] = useState(false);
@@ -228,7 +252,7 @@ export const AdminLiteratureTab = () => {
       setEditingCustomQIndex(existingIndex);
     } else {
       setCustomQText('');
-      setCustomQPassage(editingChapter?.summary?.slice(0, 200) || '');
+      setCustomQPassage('');
       setCustomQOptionA('');
       setCustomQOptionB('');
       setCustomQOptionC('');
@@ -792,6 +816,89 @@ export const AdminLiteratureTab = () => {
     setAddBookModalOpen(false);
   };
 
+  const handleAnalyzerFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) {
+      toast.error('File size exceeds 30MB limit.');
+      return;
+    }
+
+    setAnalyzerExtracting(true);
+    setAnalyzerFileName(file.name);
+    if (!analyzerTitle.trim()) {
+      const baseTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      setAnalyzerTitle(baseTitle);
+    }
+
+    try {
+      const extracted = await extractDocumentWithOcrOrText(file);
+      if (extracted.extractedText && extracted.extractedText.trim().length >= 50) {
+        setAnalyzerRawText(extracted.extractedText.trim());
+        toast.success(`Extracted ${extracted.extractedText.length.toLocaleString()} characters from ${file.name}!`);
+      } else {
+        toast.warning('No searchable text found in this PDF. Please paste the book text or chapter excerpts below for AI analysis.');
+      }
+
+      try {
+        const storageRes = await uploadTextbookFileToSupabaseStorage(file);
+        if (storageRes?.url && storageRes.source === 'supabase') {
+          setAnalyzerPdfUrl(storageRes.url);
+        }
+      } catch {
+        // Non-blocking storage upload
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to extract text from file. You can paste the text directly below.');
+    } finally {
+      setAnalyzerExtracting(false);
+    }
+  };
+
+  const handleRunRecommendedTextAnalysis = async () => {
+    if (!analyzerTitle.trim()) {
+      toast.error('Please enter the recommended textbook title.');
+      return;
+    }
+    if (analyzerRawText.trim().length < 100) {
+      toast.error('Please upload a readable textbook file or paste at least 100 characters of the book text.');
+      return;
+    }
+
+    setAnalyzingBook(true);
+    setAnalyzerResult(null);
+    try {
+      const res = await analyzeAndSaveRecommendedText({
+        title: analyzerTitle.trim(),
+        author: analyzerAuthor.trim() || 'Official JAMB Author',
+        subjectName: analyzerSubject,
+        genre: analyzerGenre,
+        description: analyzerDesc.trim(),
+        rawText: analyzerRawText.trim(),
+        pdfUrl: analyzerPdfUrl.trim() || undefined,
+        questionCount: analyzerQCount,
+        setAsActiveEnglishNovel: analyzerSubject === 'Use of English' && analyzerSetActiveEnglish,
+        publishToBank: analyzerPublishToBank
+      });
+
+      setAnalyzerResult({
+        book: res.book,
+        chaptersCount: res.chaptersCount,
+        questionsCount: res.questionsCount,
+        modelUsed: res.modelUsed
+      });
+
+      toast.success(`Analyzed "${res.book.title}" and generated ${res.questionsCount} closed-book JAMB exam questions!`);
+      logAdminActivity('ANALYZE_RECOMMENDED_TEXT', `Analyzed textbook "${res.book.title}" (${res.chaptersCount} chapters, ${res.questionsCount} JAMB Qs)`, 'literature_bank');
+      await loadBooks();
+      setSelectedBookId(res.book.id);
+    } catch (err: any) {
+      toast.error(err?.message || 'AI textbook analysis failed.');
+    } finally {
+      setAnalyzingBook(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="p-8 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
@@ -810,7 +917,7 @@ export const AdminLiteratureTab = () => {
             <BookOpen className="w-5 h-5 text-primary" /> JAMB Literature & Compulsory Novel Manager
           </h2>
           <p className="text-xs text-muted-foreground mt-1">
-            Manage compulsory UTME novels (The Life Changer), African/Non-African prose, drama texts, chapter breakdown, themes, and past questions.
+            Upload recommended UTME novels & Literature texts for AI plot/character/theme analysis and closed-book JAMB UTME question generation.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -962,6 +1069,7 @@ export const AdminLiteratureTab = () => {
                     onChange={(e) => setRecConfig(prev => ({ ...prev, activeEnglishNovelId: e.target.value }))}
                     className="w-full h-8 text-xs font-semibold rounded-md border border-border bg-background px-2"
                   >
+                    <option value="">-- Not Set (Pending Admin Upload) --</option>
                     {books.map(b => (
                       <option key={b.id} value={b.id}>{b.title} ({b.genre})</option>
                     ))}
@@ -1065,12 +1173,24 @@ export const AdminLiteratureTab = () => {
           })}
         </div>
 
-        <Button 
-          onClick={() => setAddBookModalOpen(true)} 
-          className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 shrink-0 shadow-sm"
-        >
-          <Upload className="w-4 h-4" /> Add / Upload Textbook
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            onClick={() => {
+              setAnalyzerResult(null);
+              setAnalyzerModalOpen(true);
+            }}
+            className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold gap-1.5 shadow-sm"
+          >
+            <Sparkles className="w-4 h-4" /> AI Analyze &amp; Publish Book
+          </Button>
+          <Button 
+            onClick={() => setAddBookModalOpen(true)} 
+            variant="outline"
+            className="border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 text-xs font-bold gap-1.5"
+          >
+            <Upload className="w-4 h-4" /> Add Manual Book
+          </Button>
+        </div>
       </div>
 
       {/* Active Textbook Details & Quick Action Bar */}
@@ -1223,7 +1343,7 @@ export const AdminLiteratureTab = () => {
                       <label className="text-xs font-bold text-indigo-500 uppercase">Characters Involved</label>
                       <div className="flex gap-1.5">
                         <Input
-                          placeholder="Add character (e.g. Salma)..."
+                          placeholder="Add character name..."
                           value={newChar}
                           onChange={(e) => setNewChar(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && handleAddCharacter()}
@@ -1608,7 +1728,7 @@ export const AdminLiteratureTab = () => {
               <div>
                 <label className="text-xs font-bold text-muted-foreground block mb-1">Book / Textbook Title *</label>
                 <Input 
-                  placeholder="e.g. UTME Senior Secondary Physics or The Life Changer" 
+                  placeholder="e.g. Recommended JAMB UTME Novel or Literature Text" 
                   value={newBookTitle} 
                   onChange={(e) => setNewBookTitle(e.target.value)}
                   className="text-sm"
@@ -1619,7 +1739,7 @@ export const AdminLiteratureTab = () => {
                 <div>
                   <label className="text-xs font-bold text-muted-foreground block mb-1">Author Name</label>
                   <Input 
-                    placeholder="e.g. Khadija Abubakar Jalli" 
+                    placeholder="e.g. Official Prescribed Author" 
                     value={newBookAuthor} 
                     onChange={(e) => setNewBookAuthor(e.target.value)}
                     className="text-sm"
@@ -1701,7 +1821,7 @@ export const AdminLiteratureTab = () => {
               <div>
                 <label className="text-xs font-bold text-muted-foreground block mb-1">Book / Textbook Title *</label>
                 <Input 
-                  placeholder="e.g. UTME Senior Secondary Physics or The Life Changer" 
+                  placeholder="e.g. Recommended JAMB UTME Novel or Literature Text" 
                   value={editBookTitle} 
                   onChange={(e) => setEditBookTitle(e.target.value)}
                   className="text-sm"
@@ -1712,7 +1832,7 @@ export const AdminLiteratureTab = () => {
                 <div>
                   <label className="text-xs font-bold text-muted-foreground block mb-1">Author Name</label>
                   <Input 
-                    placeholder="e.g. Khadija Abubakar Jalli" 
+                    placeholder="e.g. Official Prescribed Author" 
                     value={editBookAuthor} 
                     onChange={(e) => setEditBookAuthor(e.target.value)}
                     className="text-sm"
@@ -1831,7 +1951,7 @@ export const AdminLiteratureTab = () => {
                 <label className="font-bold text-muted-foreground block mb-1">Question Text *</label>
                 <textarea
                   rows={2}
-                  placeholder="e.g. What major event in Chapter 2 led to Talle's unexpected arrest in Lafayette?"
+                  placeholder="e.g. Which motive primarily drives the protagonist's decision in Chapter 2?"
                   value={customQText}
                   onChange={(e) => setCustomQText(e.target.value)}
                   className="w-full rounded-md border border-input bg-background p-2.5 font-medium resize-none font-bold"
@@ -2078,6 +2198,196 @@ export const AdminLiteratureTab = () => {
 
             <div className="flex justify-end gap-2 pt-2 border-t border-border">
               <Button variant="outline" size="sm" onClick={() => setAiModalOpen(false)}>Close</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Recommended Textbook Upload & AI Analyzer Modal */}
+      {analyzerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card border border-border w-full max-w-3xl rounded-2xl shadow-2xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div>
+                <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-primary" />
+                  Upload &amp; AI-Analyze Recommended JAMB Textbook
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload your prescribed PDF/TXT novel or paste text. Groq AI extracts chapters, plot overview, themes, characters, and standalone closed-book JAMB exam questions into Supabase.
+                </p>
+              </div>
+              <Button size="icon" variant="ghost" onClick={() => setAnalyzerModalOpen(false)} className="h-8 w-8">
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-muted-foreground block mb-1">Recommended Book Title *</label>
+                  <Input
+                    placeholder="Enter exact book title..."
+                    value={analyzerTitle}
+                    onChange={(e) => setAnalyzerTitle(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-muted-foreground block mb-1">Author Name</label>
+                  <Input
+                    placeholder="Enter author name..."
+                    value={analyzerAuthor}
+                    onChange={(e) => setAnalyzerAuthor(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="font-bold text-muted-foreground block mb-1">UTME Subject</label>
+                  <select
+                    value={analyzerSubject}
+                    onChange={(e) => {
+                      const val = e.target.value as 'Use of English' | 'Literature in English';
+                      setAnalyzerSubject(val);
+                      if (val === 'Use of English') {
+                        setAnalyzerGenre('Compulsory UTME Novel');
+                        setAnalyzerSetActiveEnglish(true);
+                      } else {
+                        setAnalyzerGenre('Prose (African)');
+                        setAnalyzerSetActiveEnglish(false);
+                      }
+                    }}
+                    className="w-full h-9 rounded-md border border-border bg-background px-3 font-semibold"
+                  >
+                    <option value="Use of English">Use of English (Compulsory Novel)</option>
+                    <option value="Literature in English">Literature in English</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-muted-foreground block mb-1">Category / Genre</label>
+                  <select
+                    value={analyzerGenre}
+                    onChange={(e) => setAnalyzerGenre(e.target.value)}
+                    className="w-full h-9 rounded-md border border-border bg-background px-3 font-semibold"
+                  >
+                    <option value="Compulsory UTME Novel">Compulsory UTME Novel</option>
+                    <option value="Prose (African)">Prose (African)</option>
+                    <option value="Prose (Non-African)">Prose (Non-African)</option>
+                    <option value="Drama (African)">Drama (African)</option>
+                    <option value="Drama (Non-African)">Drama (Non-African)</option>
+                    <option value="Poetry">Poetry</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-muted-foreground block mb-1">JAMB Questions to Generate</label>
+                  <select
+                    value={analyzerQCount}
+                    onChange={(e) => setAnalyzerQCount(Number(e.target.value))}
+                    className="w-full h-9 rounded-md border border-border bg-background px-3 font-semibold"
+                  >
+                    <option value={10}>10 Closed-Book Questions</option>
+                    <option value={15}>15 Closed-Book Questions</option>
+                    <option value={20}>20 Closed-Book Questions</option>
+                    <option value={25}>25 Closed-Book Questions</option>
+                    <option value={30}>30 Closed-Book Questions</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-dashed border-primary/40 bg-primary/5 space-y-2">
+                <label className="font-bold text-foreground flex items-center gap-1.5">
+                  <FileUp className="w-4 h-4 text-primary" /> Upload Textbook File (.pdf, .txt, .md)
+                </label>
+                <Input
+                  type="file"
+                  accept=".pdf,.txt,.md"
+                  onChange={handleAnalyzerFileChange}
+                  className="cursor-pointer bg-background"
+                />
+                {analyzerExtracting && (
+                  <p className="text-primary font-semibold animate-pulse">Extracting readable text from {analyzerFileName}...</p>
+                )}
+                {analyzerFileName && !analyzerExtracting && analyzerRawText && (
+                  <p className="text-emerald-500 font-semibold">
+                    Loaded {analyzerRawText.length.toLocaleString()} characters from {analyzerFileName}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="font-bold text-muted-foreground block mb-1">
+                  Extracted / Pasted Book Text * ({analyzerRawText.length.toLocaleString()} chars)
+                </label>
+                <textarea
+                  rows={6}
+                  placeholder="Book text extracted from your uploaded PDF/TXT appears here, or paste chapters / full novel text directly..."
+                  value={analyzerRawText}
+                  onChange={(e) => setAnalyzerRawText(e.target.value)}
+                  className="w-full rounded-md border border-input bg-background p-3 font-medium resize-y"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-muted/30 p-3 rounded-xl border border-border">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={analyzerSetActiveEnglish}
+                    disabled={analyzerSubject !== 'Use of English'}
+                    onChange={(e) => setAnalyzerSetActiveEnglish(e.target.checked)}
+                    className="rounded border-border text-primary h-4 w-4"
+                  />
+                  Set as Active Compulsory Use of English Novel
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={analyzerPublishToBank}
+                    onChange={(e) => setAnalyzerPublishToBank(e.target.checked)}
+                    className="rounded border-border text-primary h-4 w-4"
+                  />
+                  Publish Generated JAMB Questions to Exam Bank
+                </label>
+              </div>
+
+              {analyzerResult && (
+                <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h4 className="font-extrabold text-emerald-500 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" /> AI Analysis &amp; Supabase Sync Complete
+                    </h4>
+                    {analyzerResult.modelUsed && (
+                      <span className="text-[11px] font-mono text-muted-foreground">Model: {analyzerResult.modelUsed}</span>
+                    )}
+                  </div>
+                  <p className="text-foreground font-semibold">
+                    Saved "{analyzerResult.book.title}" with {analyzerResult.chaptersCount} analyzed chapter(s) and {analyzerResult.questionsCount} closed-book JAMB objective questions.
+                  </p>
+                  {analyzerResult.book.aiAnalysis?.overview && (
+                    <p className="text-muted-foreground leading-relaxed">{analyzerResult.book.aiAnalysis.overview}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end items-center gap-2 pt-3 border-t border-border">
+              <Button variant="outline" size="sm" onClick={() => setAnalyzerModalOpen(false)} disabled={analyzingBook}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleRunRecommendedTextAnalysis}
+                disabled={analyzingBook || analyzerExtracting}
+                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold gap-1.5"
+              >
+                {analyzingBook ? (
+                  <><RefreshCw className="w-4 h-4 animate-spin" /> Analyzing Book &amp; Generating JAMB Questions...</>
+                ) : (
+                  <><Sparkles className="w-4 h-4" /> Analyze Book &amp; Save to Supabase</>
+                )}
+              </Button>
             </div>
           </div>
         </div>

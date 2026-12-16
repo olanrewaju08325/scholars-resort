@@ -180,22 +180,10 @@ REAL-TIME STUDENT METRICS & PERFORMANCE PROFILE:
 - Primary Weak Areas / Bottlenecks: ${studentStats?.weakTopics?.join(', ') || 'Speed pacing, calculation accuracy'}
 ${uploadedMaterials.length > 0 ? `- Ingested Course Textbooks: ${uploadedMaterials.map(m => m.title + ' (' + (m.topics?.join(', ') || 'Syllabus') + ')').join('; ')}` : ''}
 
-STRUCTURED PROMPT CHAIN INSTRUCTIONS:
-You MUST structure your response into clear, non-generic, actionable sections based directly on the student's metrics:
-
-1. DIAGNOSTIC REFLECTION:
-Analyze their current score trajectory relative to their target (${studentStats?.targetScore || 300}/400) and target university (${studentStats?.targetUni}). Explicitly state the gap in points and required daily question velocity.
-
-2. TAILORED UTME SYLLABUS BREAKDOWN:
-Break down step-by-step strategies for their registered subjects (${studentStats?.subjects?.join(', ')}). Highlight high-yield topics that appear frequently in JAMB past questions.
-
-3. ACTIONABLE REMEDIATION PLAN:
-Provide a 3-step concrete study sequence for their weak areas (${studentStats?.weakTopics?.join(', ') || 'speed pacing'}).
-
-4. STRICT FORMATTING REQUIREMENTS:
-- DO NOT use any emojis under ANY circumstances.
-- DO NOT output placeholders like "[Score]" or "[Uni]". Populate exact values and real Nigerian institutions.
-- Use bold headings, Markdown tables, and structured bullet lists.`
+RESPONSE RULES:
+1. If the student asks a specific academic question, concept, calculation, formula, or syllabus topic, answer it DIRECTLY, accurately, and step-by-step using SS3/JAMB curriculum standards. Do NOT force unrelated admission cutoffs or full study plans when they only asked a subject question.
+2. ONLY provide a structured Diagnostic Reflection, Syllabus Breakdown, and Remediation Plan when the student explicitly asks for a study plan, performance review, admission/target advice, or weakness analysis.
+3. DO NOT use emojis or output bracket placeholders like "[Score]" or "[Uni]". Use clear Markdown formatting.`
       };
 
       const fullConversation = [systemContext, ...updatedMessages];

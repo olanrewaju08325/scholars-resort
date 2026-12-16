@@ -28,7 +28,7 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [groqKey, setGroqKey] = useState('');
-  const [defaultModel, setDefaultModel] = useState('llama-3.3-70b-versatile');
+  const [defaultModel, setDefaultModel] = useState('openai/gpt-oss-120b');
   const [showKey, setShowKey] = useState(false);
   const [testingGroq, setTestingGroq] = useState(false);
   const [groqStatus, setGroqStatus] = useState<{ ok?: boolean; msg?: string } | null>(null);
@@ -390,12 +390,12 @@ export const AIKeysTab: React.FC<AIKeysTabProps> = ({ onNavigateDiagnostics }) =
                   onChange={e => setDefaultModel(e.target.value)}
                   className="w-full h-9 px-3 rounded-md bg-background border border-input text-xs text-foreground focus:ring-1 focus:ring-primary outline-none"
                 >
-                  <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Recommended)</option>
-                  <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Ultra-Fast)</option>
-                  <option value="openai/gpt-oss-120b">GPT-OSS 120B (High Reasoning)</option>
+                  <option value="openai/gpt-oss-120b">GPT-OSS 120B (Recommended - High Reasoning)</option>
                   <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast Reasoning)</option>
-                  <option value="qwen/qwen3-32b">Qwen 3 32B (Math & Reasoning)</option>
-                  <option value="groq/compound-mini">Groq Compound Mini</option>
+                  <option value="qwen/qwen3.8-27b">Qwen 3.8 27B (Math & Reasoning)</option>
+                  <option value="allam-2-7b">ALLaM 2 7B (Lightweight)</option>
+                  <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (If Enabled on Key)</option>
+                  <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (If Enabled on Key)</option>
                 </select>
               </div>
             </div>

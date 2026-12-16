@@ -460,7 +460,7 @@ export const AdminPeerStudyRoomsTab: React.FC = () => {
                 <div className="space-y-1">
                   <Label className="text-xs font-bold uppercase text-muted-foreground">Session Title *</Label>
                   <Input
-                    placeholder="e.g. JAMB 2025 Novel Analysis: The Life Changer Q&A"
+                    placeholder="e.g. JAMB Novel & Literature Masterclass: Character & Theme Q&A"
                     value={formData.title}
                     onChange={(e) => setFormData({ ...formData, title: e.target.value })}
                     className="text-sm"

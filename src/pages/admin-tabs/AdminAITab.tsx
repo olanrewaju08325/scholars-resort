@@ -127,16 +127,16 @@ export const AdminAITab = () => {
         authFetch('/api/settings/ai_api_keys', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' } })
+          body: JSON.stringify({ value: { groq: cleanKey, default_model: 'openai/gpt-oss-120b' } })
         }),
         authFetch('/api/admin/system-configs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ groq: { apiKey: cleanKey, defaultModel: 'llama-3.3-70b-versatile' } })
+          body: JSON.stringify({ groq: { apiKey: cleanKey, defaultModel: 'openai/gpt-oss-120b' } })
         }),
         supabase.from('admin_settings').upsert({
           setting_key: 'ai_api_keys',
-          setting_value: { groq: cleanKey, default_model: 'llama-3.3-70b-versatile' },
+          setting_value: { groq: cleanKey, default_model: 'openai/gpt-oss-120b' },
           updated_at: new Date().toISOString()
         }, { onConflict: 'setting_key' })
       ]);

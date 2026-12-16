@@ -19,7 +19,7 @@ export const AIPromptStudioTab = () => {
   const [selectedPromptId, setSelectedPromptId] = useState<string | null>(null);
   const [featureName, setFeatureName] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
-  const [modelType, setModelType] = useState('llama-3.3-70b-versatile');
+  const [modelType, setModelType] = useState('openai/gpt-oss-120b');
   const [temperature, setTemperature] = useState(0.7);
 
   // Key Testing State
@@ -40,7 +40,7 @@ export const AIPromptStudioTab = () => {
     setSelectedPromptId(prompt.id);
     setFeatureName(prompt.feature_name);
     setSystemPrompt(prompt.system_prompt || '');
-    setModelType(normalizeGroqModelClient(prompt.model || 'llama-3.3-70b-versatile'));
+    setModelType(normalizeGroqModelClient(prompt.model || 'openai/gpt-oss-120b'));
     setTemperature(prompt.temperature || 0.7);
     setTestOutput('');
   }, []);
@@ -137,7 +137,7 @@ export const AIPromptStudioTab = () => {
     try {
       const key = await getGroqApiKey();
       const trimmedKey = key ? key.trim() : '';
-      const result = await testGroqConnection(trimmedKey, modelType || 'llama-3.3-70b-versatile');
+      const result = await testGroqConnection(trimmedKey, modelType || 'openai/gpt-oss-120b');
 
       if (!result.ok) {
         throw new Error(result.message || 'Groq verification failed.');
@@ -187,7 +187,7 @@ export const AIPromptStudioTab = () => {
     const { error } = await supabase.from('admin_ai_prompts').insert({
       feature_name: formattedName,
       system_prompt: "You are an expert AI tutor for Nigerian JAMB students...",
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       temperature: 0.7
     });
 
@@ -290,7 +290,7 @@ export const AIPromptStudioTab = () => {
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400">Powers low-latency Llama 3.3 70B & 8B model requests for study plans, CBTs, and tutor chat.</p>
+            <p className="text-xs text-slate-400">Powers low-latency GPT-OSS 120B, GPT-OSS 20B & Qwen model requests for study plans, CBTs, and tutor chat.</p>
             <Button onClick={testGroqKey} disabled={testingGroq} size="sm" className="w-full bg-amber-600 hover:bg-amber-700 text-white">
               {testingGroq ? <RefreshCw className="w-4 h-4 animate-spin mr-2" /> : <Zap className="w-4 h-4 mr-2" />}
               {testingGroq ? 'Testing Groq Connection...' : 'Test Groq Connection Live'}
@@ -354,12 +354,12 @@ export const AIPromptStudioTab = () => {
                       onChange={(e) => setModelType(e.target.value)} 
                       className="w-full h-10 bg-slate-950 border border-slate-800 rounded-md px-3 text-sm focus:ring-1 focus:ring-primary outline-none"
                     >
-                      <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Recommended)</option>
-                      <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Ultra-Fast)</option>
-                      <option value="openai/gpt-oss-120b">GPT-OSS 120B (High Capacity & Reasoning)</option>
+                      <option value="openai/gpt-oss-120b">GPT-OSS 120B (Recommended - High Reasoning)</option>
                       <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast Reasoning)</option>
-                      <option value="qwen/qwen3-32b">Qwen 3 32B (Math & Reasoning)</option>
-                      <option value="groq/compound-mini">Groq Compound Mini</option>
+                      <option value="qwen/qwen3.8-27b">Qwen 3.8 27B (Math & Reasoning)</option>
+                      <option value="allam-2-7b">ALLaM 2 7B (Lightweight)</option>
+                      <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (If Enabled)</option>
+                      <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (If Enabled)</option>
                     </select>
                   </div>
 

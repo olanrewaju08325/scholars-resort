@@ -54,9 +54,10 @@ export interface UserProgressMetrics {
 
 export interface LiteratureMetrics {
   totalNovelsCount: number;
-  lifeChangerPresent: boolean;
-  lifeChangerChaptersCount: number;
-  lifeChangerQuestionsCount: number;
+  activeEnglishNovelPresent: boolean;
+  activeEnglishNovelTitle: string;
+  totalChaptersCount: number;
+  totalQuestionsCount: number;
 }
 
 export interface QuestionAuditMetrics {
@@ -681,54 +682,57 @@ export const runDatabaseDiagnostics = async (): Promise<DatabaseDiagnosticReport
     console.warn('Exam sessions diagnostic error:', err);
   }
 
-  // 5. Diagnostics on Literature & Novels (`admin_settings`)
-  let literatureMetrics: LiteratureMetrics = {
+  // 5. Diagnostics on Literature & Recommended Textbooks (`admin_settings`)
+  const literatureMetrics: LiteratureMetrics = {
     totalNovelsCount: 0,
-    lifeChangerPresent: false,
-    lifeChangerChaptersCount: 0,
-    lifeChangerQuestionsCount: 0,
+    activeEnglishNovelPresent: false,
+    activeEnglishNovelTitle: 'Pending Upload',
+    totalChaptersCount: 0,
+    totalQuestionsCount: 0,
   };
 
   try {
-    const { data: novelSetting } = await supabase
-      .from('admin_settings')
-      .select('setting_value')
-      .eq('setting_key', 'jamb_novels_db')
-      .maybeSingle();
+    const [{ data: novelSetting }, { data: recCfgSetting }] = await Promise.all([
+      supabase.from('admin_settings').select('setting_value').eq('setting_key', 'jamb_novels_db').maybeSingle(),
+      supabase.from('admin_settings').select('setting_value').eq('setting_key', 'recommended_texts_config').maybeSingle()
+    ]);
 
     if (novelSetting && Array.isArray(novelSetting.setting_value)) {
-      const books: LiteratureBook[] = novelSetting.setting_value;
+      const books: LiteratureBook[] = (novelSetting.setting_value as LiteratureBook[]).filter(
+        (b) => b && b.id !== 'the-life-changer'
+      );
       literatureMetrics.totalNovelsCount = books.length;
 
-      const lc = books.find((b) => b.id === 'the-life-changer' || b.title.toLowerCase().includes('life changer'));
-      if (lc) {
-        literatureMetrics.lifeChangerPresent = true;
-        literatureMetrics.lifeChangerChaptersCount = lc.chapters?.length || 0;
-        literatureMetrics.lifeChangerQuestionsCount = lc.practiceQuestions?.length || 0;
+      books.forEach((b) => {
+        literatureMetrics.totalChaptersCount += b.chapters?.length || 0;
+        b.chapters?.forEach((ch) => {
+          literatureMetrics.totalQuestionsCount += ch.sampleQuestions?.length || 0;
+        });
+      });
+
+      const recCfg = typeof recCfgSetting?.setting_value === 'object' ? (recCfgSetting.setting_value as any) : {};
+      const activeEnglish = books.find(
+        (b) =>
+          (recCfg?.activeEnglishNovelId && b.id === recCfg.activeEnglishNovelId) ||
+          b.subjectName === 'Use of English' ||
+          b.genre?.toLowerCase().includes('compulsory utme novel')
+      );
+
+      if (activeEnglish) {
+        literatureMetrics.activeEnglishNovelPresent = true;
+        literatureMetrics.activeEnglishNovelTitle = activeEnglish.title;
       }
     }
 
-    if (!literatureMetrics.lifeChangerPresent) {
-      issues.push({
-        id: 'lit-missing-life-changer',
-        table: 'admin_settings',
-        severity: 'warning',
-        category: 'Missing Prescribed Text',
-        message: '"The Life Changer" by Khadija Abubakar Jalli is not seeded in the database.',
-        recommendation: 'Run Auto-Repair to seed "The Life Changer" with all 9 chapters & practice questions.',
-      });
-      warningCount++;
-    }
-
     tableSummaries.push({
-        tableName: 'admin_settings (Literature)',
-        totalRecords: literatureMetrics.totalNovelsCount,
-        status: literatureMetrics.lifeChangerPresent ? 'passed' : 'warning',
-        issuesCount: literatureMetrics.lifeChangerPresent ? 0 : 1,
-        details: literatureMetrics.lifeChangerPresent
-          ? `"The Life Changer" configured with ${literatureMetrics.lifeChangerChaptersCount} chapters & ${literatureMetrics.lifeChangerQuestionsCount} questions.`
-          : 'Prescribed JAMB novel missing in database.',
-      });
+      tableName: 'admin_settings (Literature)',
+      totalRecords: literatureMetrics.totalNovelsCount,
+      status: literatureMetrics.totalNovelsCount > 0 ? 'passed' : 'warning',
+      issuesCount: literatureMetrics.totalNovelsCount > 0 ? 0 : 1,
+      details: literatureMetrics.activeEnglishNovelPresent
+        ? `${literatureMetrics.totalNovelsCount} prescribed texts loaded (Active English novel: "${literatureMetrics.activeEnglishNovelTitle}", ${literatureMetrics.totalQuestionsCount} questions).`
+        : `${literatureMetrics.totalNovelsCount} Literature texts loaded (${literatureMetrics.totalQuestionsCount} questions). Compulsory Use of English novel awaits admin upload.`,
+    });
   } catch (err) {
     console.warn('Literature diagnostic error:', err);
   }
@@ -814,7 +818,7 @@ export const repairDatabaseIntegrity = async (): Promise<{
       }
     }
 
-    // 4. Seed "The Life Changer" and default JAMB novels into Supabase `admin_settings` if missing
+    // 4. Seed default Literature-in-English texts into Supabase `admin_settings` only if completely empty
     const { data: existingNovels } = await supabase
       .from('admin_settings')
       .select('setting_value')
@@ -828,7 +832,7 @@ export const repairDatabaseIntegrity = async (): Promise<{
         updated_at: new Date().toISOString(),
       }, { onConflict: 'setting_key' });
 
-      repairedItems.push('Seeded official UTME Literature novel "The Life Changer" with 9 chapters and practice questions into database.');
+      repairedItems.push('Seeded default UTME Literature-in-English prescribed texts into database.');
     }
 
     return {

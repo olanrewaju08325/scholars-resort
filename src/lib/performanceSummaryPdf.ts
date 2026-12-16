@@ -275,7 +275,7 @@ export async function downloadPerformanceSummaryPdf(payload: PerformancePdfPaylo
     '• Dedicate 25 minutes daily to targeted drills on topics marked "Critical Drill" above.',
     '• Review the step-by-step AI Tutor explanations for all incorrectly answered CBT questions.',
     '• Take at least 2 full-length 4-subject timed mock exams per week under standard exam conditions.',
-    '• Read through the chapter summary guides in the Literature & Novel Hub for "The Life Changer" & novels.'
+    '• Read through the chapter summary guides in the Literature & Novel Hub for prescribed JAMB UTME texts.'
   ];
 
   doc.setFontSize(8.5);

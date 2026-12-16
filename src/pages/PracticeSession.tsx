@@ -11,7 +11,7 @@ import { recordStudyAction } from '@/lib/streakService';
 import { awardXp, checkAndAwardBadges } from '@/lib/gamification';
 import { withRetry } from '@/lib/apiWithRetry';
 import { toast } from 'sonner';
-import { callGroqAPI, stripThinkTags } from '@/services/aiService';
+import { callGroqAPI, safeParseAIJSON, stripThinkTags } from '@/services/aiService';
 import { ExplanationCacheService, isGenericOrLazyExplanation } from '@/services/explanationCacheService';
 import { saveCompletedOfflineSession } from '@/lib/offlineStore';
 import { recordTopicScore } from '@/services/topicProgressService';
@@ -129,6 +129,14 @@ const PracticeSession = () => {
   // AI State
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiExplanation, setAiExplanation] = useState<string | null>(null);
+  const [isGeneratingSimilar, setIsGeneratingSimilar] = useState(false);
+  const [similarQuestion, setSimilarQuestion] = useState<{
+    question: string;
+    options: string[];
+    correct_answer: string;
+    explanation: string;
+    selectedOption?: string;
+  } | null>(null);
   const [isCapturingSnapshot, setIsCapturingSnapshot] = useState(false);
 
   const currentQ = questions[currentIndex];
@@ -137,6 +145,7 @@ const PracticeSession = () => {
 
   // Synchronize explanation state when navigating questions
   useEffect(() => {
+    setSimilarQuestion(null);
     if (!currentQ) {
       setAiExplanation(null);
       return;
@@ -162,6 +171,7 @@ const PracticeSession = () => {
 
       setCurrentIndex(c => c + 1);
       setAiExplanation(null);
+      setSimilarQuestion(null);
       setTimeSpent(0);
       if (state?.isTimeManagementMode && state?.mode !== 'speed') setTimeRemaining(40);
       // For state?.mode === 'speed', we DO NOT reset the global timer.
@@ -366,6 +376,7 @@ const PracticeSession = () => {
       setSwipeDirection('right');
       setCurrentIndex(c => c - 1);
       setAiExplanation(null);
+      setSimilarQuestion(null);
     }
   }, [currentIndex]);
 
@@ -738,38 +749,114 @@ const PracticeSession = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentQ, answersMap, isPaused, handleNext, handlePrev]);
 
-  const handleAIAction = async (action: string) => {
+  const handleAIAction = async (action: 'simpler' | 'another' | 'similar') => {
+    const q = currentQ;
+    if (!q) return;
+
+    const subjectLabel = state?.subjectName || state?.subject || q.subject_name || (q as any)?.subjects?.name || 'UTME';
+    const rawQuestionText = cleanQuestionText(q.question_text || q.question || '');
+    const correctAns = getNormalizedCorrectAnswer(q);
+    const optionsSummary = getNormalizedOptions(q)
+      .map((o, idx) => `${String.fromCharCode(65 + idx)}) ${cleanOptionText(o)}`)
+      .join('\n');
+
+    if (action === 'similar') {
+      setIsGeneratingSimilar(true);
+      try {
+        const prompt = `Create ONE brand-new authentic Nigerian JAMB/UTME multiple-choice practice question (${subjectLabel}) testing the EXACT SAME topic, rule, or skill as the reference question below—using new values, a fresh scenario, or different wording (never copy the original question verbatim).
+
+Reference Question:
+${rawQuestionText}
+${optionsSummary ? `Reference Options:\n${optionsSummary}` : ''}
+
+REQUIREMENTS:
+- Standard Nigerian SS3 / JAMB UTME syllabus difficulty (no university calculus or filler).
+- Return ONLY a valid JSON object matching this exact schema:
+{
+  "question": "Clear JAMB-style question text",
+  "options": ["A) First option", "B) Second option", "C) Third option", "D) Fourth option"],
+  "correct_answer": "A",
+  "explanation": "Concise 1-2 sentence explanation showing how to arrive at the answer."
+}`;
+
+        const content = await callGroqAPI(
+          [
+            {
+              role: 'system',
+              content: 'You are a Nigerian JAMB UTME exam question writer. Output ONLY valid JSON for one multiple-choice question with keys: question, options, correct_answer, explanation.'
+            },
+            { role: 'user', content: prompt }
+          ],
+          { requireLiveAi: true, temperature: 0.7 }
+        );
+
+        const parsed = safeParseAIJSON<any>(content);
+        const questionStr = String(parsed?.question || parsed?.question_text || '').trim();
+        let parsedOptions: string[] = [];
+        if (Array.isArray(parsed?.options)) {
+          parsedOptions = parsed.options.map((opt: any, idx: number) => {
+            const text = cleanOptionText(typeof opt === 'string' ? opt : String(opt?.text || opt?.value || opt || ''));
+            return `${String.fromCharCode(65 + idx)}) ${text}`;
+          }).filter(Boolean);
+        } else if (parsed?.options && typeof parsed.options === 'object') {
+          parsedOptions = ['A', 'B', 'C', 'D']
+            .map(letter => {
+              const val = parsed.options[letter] ?? parsed.options[letter.toLowerCase()];
+              return val ? `${letter}) ${cleanOptionText(String(val))}` : '';
+            })
+            .filter(Boolean);
+        }
+
+        const rawLetter = String(parsed?.correct_answer || 'A').trim().toUpperCase();
+        const correctLetterMatch = rawLetter.match(/[A-D]/);
+        const correctLetter = correctLetterMatch ? correctLetterMatch[0] : 'A';
+        const expStr = String(parsed?.explanation || `Option ${correctLetter} is correct.`).trim();
+
+        if (!questionStr || parsedOptions.length < 2) {
+          throw new Error('The AI response did not include a complete question with options.');
+        }
+
+        setSimilarQuestion({
+          question: questionStr,
+          options: parsedOptions,
+          correct_answer: correctLetter,
+          explanation: expStr
+        });
+        toast.success('Similar practice question ready!');
+      } catch (err: any) {
+        toast.error(err?.message || 'Could not generate a similar question. Please try again.');
+      } finally {
+        setIsGeneratingSimilar(false);
+      }
+      return;
+    }
+
     setIsGeneratingAi(true);
     try {
-      const q = currentQ;
-      const correctAns = getNormalizedCorrectAnswer(q);
-      let prompt = "";
+      const systemContent =
+        'You are an expert Nigerian JAMB UTME academic tutor. Answer ONLY the requested explanation directly and clearly in plain academic Markdown. Do NOT include admission tables, study plans, or emojis.';
+      let prompt = '';
       if (action === 'simpler') {
-        prompt = `Explain this Nigerian JAMB UTME question simply and intuitively using a relatable everyday analogy (under 3 sentences, no heavy math or calculus): "${q.question_text || q.question}". Correct Answer: "${correctAns}". Do not write "*Problem Recap**" or intro filler.`;
-      } else if (action === 'another') {
-        prompt = `Provide a fast 60-second shortcut, exam tip, or alternative method to solve this Nigerian JAMB question without complex calculus: "${q.question_text || q.question}". Correct Answer: "${correctAns}". Keep it concise and direct.`;
-      } else if (action === 'similar') {
-        toast.success("Generating a practice problem...");
-        prompt = `Generate ONE similar, authentic JAMB UTME multiple-choice practice question based on the topic of: "${q.question_text || q.question}".
-REQUIREMENTS:
-- Standard Nigerian Senior Secondary School (SS3) UTME level (NO advanced university calculus or derivatives).
-- Strictly NO conversational preambles (no "*Problem Recap**" or greeting).
-- Format:
-**Question:** ...
-A) ...
-B) ...
-C) ...
-D) ...
-**Correct Answer:** [Letter]
-**Quick Explanation:** [1-2 sentences]`;
+        prompt = `Explain this Nigerian JAMB UTME (${subjectLabel}) question simply using everyday language or an analogy (max 3 concise sentences, no heavy jargon).
+Question: "${rawQuestionText}"
+Correct Answer: "${correctAns}"`;
+      } else {
+        prompt = `Provide an alternative angle, exam shortcut, or step-by-step solving trick for this Nigerian JAMB UTME (${subjectLabel}) question (max 4 sentences, concise and direct).
+Question: "${rawQuestionText}"
+Correct Answer: "${correctAns}"`;
       }
-      
-      const content = await callGroqAPI([{ role: 'user', content: prompt }]);
+
+      const content = await callGroqAPI(
+        [
+          { role: 'system', content: systemContent },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true, temperature: 0.6 }
+      );
       const cleanContent = content ? stripThinkTags(content).replace(/^\s*\**Problem Recap\**\s*:?/i, '').trim() : '';
       const finalExp = cleanContent || 'Could not generate explanation.';
       setAiExplanation(finalExp);
 
-      // If original explanation was blank and we got a simpler breakdown, save it
       if (action === 'simpler' && q?.id && (!q.explanation || q.explanation.length < 5)) {
         q.explanation = finalExp;
         supabase
@@ -778,8 +865,8 @@ D) ...
           .eq('id', q.id)
           .then(() => {}, () => {});
       }
-    } catch (err) {
-      toast.error('AI request failed.');
+    } catch (err: any) {
+      toast.error(err?.message || 'AI request failed. Please verify your Groq API key.');
     } finally {
       setIsGeneratingAi(false);
     }
@@ -1346,9 +1433,115 @@ D) ...
                         <Button variant="outline" size="sm" className="rounded-full text-xs h-8" onClick={() => handleAIAction('simpler')}>
                           <MessageSquare className="w-3 h-3 mr-1" /> Simpler explanation
                         </Button>
-                        <Button variant="outline" size="sm" className="rounded-full text-xs h-8" onClick={() => handleAIAction('similar')}>
-                          <Sparkles className="w-3 h-3 mr-1" /> Generate similar question
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={isGeneratingSimilar}
+                          className="rounded-full text-xs h-8 border-purple-500/40 text-purple-600 dark:text-purple-300 hover:bg-purple-500/10"
+                          onClick={() => handleAIAction('similar')}
+                        >
+                          <Sparkles className={`w-3 h-3 mr-1 ${isGeneratingSimilar ? 'animate-spin' : ''}`} />
+                          {isGeneratingSimilar ? 'Generating similar...' : 'Generate similar question'}
                         </Button>
+                      </div>
+                    )}
+
+                    {(isGeneratingSimilar || similarQuestion) && (
+                      <div className="mt-4 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4 space-y-3 animate-in fade-in duration-300">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-300 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5" /> AI Similar Practice Drill
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {similarQuestion && !isGeneratingSimilar && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleAIAction('similar')}
+                                className="h-7 px-2 text-[11px] text-indigo-600 dark:text-indigo-300"
+                              >
+                                <RotateCcw className="w-3 h-3 mr-1" /> Another
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => setSimilarQuestion(null)}
+                              aria-label="Close similar question"
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+
+                        {isGeneratingSimilar ? (
+                          <div className="flex items-center gap-2.5 py-2 text-xs text-muted-foreground">
+                            <div className="w-4 h-4 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin" />
+                            <span>Writing a fresh JAMB question on this same concept...</span>
+                          </div>
+                        ) : similarQuestion && (
+                          <div className="space-y-3">
+                            <div className="text-sm sm:text-base font-medium text-foreground">
+                              <MathText text={similarQuestion.question} subject={activeSubject} />
+                            </div>
+                            <div className="space-y-2">
+                              {similarQuestion.options.map((simOpt, idx) => {
+                                const simLetter = String.fromCharCode(65 + idx);
+                                const isPicked = similarQuestion.selectedOption === simLetter;
+                                const isSimAnswered = Boolean(similarQuestion.selectedOption);
+                                const isRight = simLetter === similarQuestion.correct_answer;
+
+                                let simCls = 'border-border bg-background/70 hover:bg-muted/70 text-foreground';
+                                if (isSimAnswered) {
+                                  if (isRight) {
+                                    simCls = 'border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 font-semibold';
+                                  } else if (isPicked) {
+                                    simCls = 'border-rose-500 bg-rose-500/15 text-rose-800 dark:text-rose-200';
+                                  } else {
+                                    simCls = 'border-border/60 opacity-60';
+                                  }
+                                }
+
+                                return (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    disabled={isSimAnswered}
+                                    onClick={() =>
+                                      setSimilarQuestion(prev => (prev ? { ...prev, selectedOption: simLetter } : prev))
+                                    }
+                                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs sm:text-sm transition-colors flex items-start gap-2 ${simCls}`}
+                                  >
+                                    <span className="font-bold shrink-0">{simLetter}.</span>
+                                    <span className="flex-1">
+                                      <MathText text={cleanOptionText(simOpt)} subject={activeSubject} />
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {similarQuestion.selectedOption && (
+                              <div className="p-3 rounded-lg bg-background/80 border border-border text-xs sm:text-sm space-y-1">
+                                <p className={`font-bold ${
+                                  similarQuestion.selectedOption === similarQuestion.correct_answer
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}>
+                                  {similarQuestion.selectedOption === similarQuestion.correct_answer
+                                    ? `Correct! Option ${similarQuestion.correct_answer} is right.`
+                                    : `Not quite — Correct answer is Option ${similarQuestion.correct_answer}.`}
+                                </p>
+                                <div className="text-muted-foreground">
+                                  <MathText text={similarQuestion.explanation} subject={activeSubject} />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1401,6 +1594,7 @@ D) ...
         onSelectQuestion={(idx) => {
           setCurrentIndex(idx);
           setAiExplanation(null);
+          setSimilarQuestion(null);
         }}
         answers={answersMap}
         flagged={flagged}

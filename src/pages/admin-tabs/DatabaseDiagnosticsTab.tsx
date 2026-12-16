@@ -608,40 +608,42 @@ export const DatabaseDiagnosticsTab: React.FC = () => {
             <TabsContent value="literature" className="mt-6">
               <Card className="border-border/50 bg-card/60">
                 <CardHeader>
-                  <CardTitle className="text-lg">Literature & Prescribed Novel Status</CardTitle>
+                  <CardTitle className="text-lg">Literature & Recommended Texts Status</CardTitle>
                   <CardDescription>
-                    Verifies JAMB/UTME prescribed texts, chapter breakdowns, and practice question coverage.
+                    Verifies uploaded JAMB/UTME prescribed texts, AI-extracted chapters, and closed-book JAMB exam questions.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="p-4 rounded-xl bg-muted/40 border border-border/50 flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <BookOpen className="w-5 h-5 text-amber-500" />
-                        <h4 className="font-bold text-foreground">"The Life Changer" by Khadija Abubakar Jalli</h4>
-                        {report.literature.lifeChangerPresent ? (
+                        <h4 className="font-bold text-foreground">
+                          Use of English Novel: {report.literature.activeEnglishNovelTitle}
+                        </h4>
+                        {report.literature.activeEnglishNovelPresent ? (
                           <Badge className="bg-emerald-500/20 text-emerald-500 border-emerald-500/30">
-                            VERIFIED IN DATABASE
+                            ACTIVE IN MOCK
                           </Badge>
                         ) : (
-                          <Badge className="bg-rose-500/20 text-rose-500 border-rose-500/30">
-                            MISSING
+                          <Badge className="bg-amber-500/20 text-amber-500 border-amber-500/30">
+                            AWAITING UPLOAD
                           </Badge>
                         )}
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        Official prescribed novel for Use of English in JAMB UTME.
+                        {report.literature.totalNovelsCount} Literature/Prescribed text(s) stored in database. Upload your new recommended text in the Literature & Novel tab to auto-analyze & publish closed-book JAMB questions.
                       </p>
                     </div>
 
                     <div className="flex items-center gap-4 text-xs">
                       <div className="text-center px-3 py-1.5 rounded-lg bg-background border border-border">
-                        <span className="font-mono font-bold text-foreground block">{report.literature.lifeChangerChaptersCount}</span>
-                        <span className="text-muted-foreground">Chapters</span>
+                        <span className="font-mono font-bold text-foreground block">{report.literature.totalChaptersCount}</span>
+                        <span className="text-muted-foreground">Total Chapters</span>
                       </div>
                       <div className="text-center px-3 py-1.5 rounded-lg bg-background border border-border">
-                        <span className="font-mono font-bold text-foreground block">{report.literature.lifeChangerQuestionsCount}</span>
-                        <span className="text-muted-foreground">Practice Questions</span>
+                        <span className="font-mono font-bold text-foreground block">{report.literature.totalQuestionsCount}</span>
+                        <span className="text-muted-foreground">JAMB Questions</span>
                       </div>
                     </div>
                   </div>

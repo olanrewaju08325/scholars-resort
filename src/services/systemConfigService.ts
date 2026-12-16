@@ -53,21 +53,22 @@ export const testGroqKeyLive = async (apiKey: string, model?: string) => {
 };
 
 const DEPRECATED_OR_INVALID_GROQ_MODELS: Record<string, string> = {
-  'qwen/qwen3.8-27b': 'qwen/qwen3-32b',
-  'qwen/qwen3.6-27b': 'qwen/qwen3-32b',
-  'qwen3.8-27b': 'qwen/qwen3-32b',
-  'qwen3.6-27b': 'qwen/qwen3-32b',
+  'qwen/qwen3-32b': 'qwen/qwen3.8-27b',
+  'qwen3-32b': 'qwen/qwen3.8-27b',
+  'qwen/qwen3.6-27b': 'qwen/qwen3.8-27b',
+  'qwen3.8-27b': 'qwen/qwen3.8-27b',
+  'qwen3.6-27b': 'qwen/qwen3.8-27b',
 };
 
 export function normalizeGroqModelClient(model?: string | null): string {
   const m = String(model || '').trim();
-  if (!m) return 'llama-3.3-70b-versatile';
+  if (!m) return 'openai/gpt-oss-120b';
   return DEPRECATED_OR_INVALID_GROQ_MODELS[m] || m;
 }
 
 const DEFAULT_GROQ_CONFIG: GroqSystemConfig = {
   apiKey: '',
-  defaultModel: 'llama-3.3-70b-versatile',
+  defaultModel: 'openai/gpt-oss-120b',
   monthlyTokenLimit: 5000000,
   systemPrompt: 'You are Scholars Resort AI, a world-class Nigerian UTME and WASSCE academic tutor specialized in JAMB syllabus, step-by-step problem breakdown, and student mentorship.',
   temperature: 0.7
@@ -313,7 +314,7 @@ export async function saveAllSystemConfigs(configs: FullSystemConfig): Promise<{
 /**
  * Test GROQ API key in real-time
  */
-export async function testGroqConnection(apiKey: string, model: string = 'llama-3.3-70b-versatile'): Promise<{ ok: boolean; latencyMs?: number; message?: string; testedModel?: string }> {
+export async function testGroqConnection(apiKey: string, model: string = 'openai/gpt-oss-120b'): Promise<{ ok: boolean; latencyMs?: number; message?: string; testedModel?: string }> {
   try {
     const res = await authFetch('/api/admin/test-groq', {
       method: 'POST',

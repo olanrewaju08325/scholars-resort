@@ -146,7 +146,13 @@ Return STRICT JSON format:
   "duration_minutes": ${durationMinutes}
 }`;
 
-      const content = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const content = await callGroqAPI(
+        [
+          { role: 'system', content: 'You are a Nigerian UTME/JAMB question author. Return ONLY valid JSON.' },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true }
+      );
       let cleanText = content.replace(/```json/gi, '').replace(/```/g, '').trim();
       const firstBrace = cleanText.indexOf('{');
       const lastBrace = cleanText.lastIndexOf('}');

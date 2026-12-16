@@ -164,9 +164,12 @@ export const PlatformHealthTab = () => {
     const start = Date.now();
     try {
       const prompt = 'Respond with exactly {"status": "ok", "provider": "groq"} in JSON format.';
-      const res = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const res = await callGroqAPI(
+        [{ role: 'user', content: prompt }],
+        { requireLiveAi: true }
+      );
       const latency = `${Date.now() - start}ms`;
-      setAiReport({ status: 'success', data: res, latency, provider: 'Groq (Llama 3.3 70B)' });
+      setAiReport({ status: 'success', data: res, latency, provider: 'Groq Live AI Engine' });
       toast.success(`Groq AI Diagnostic passed (${latency})`);
     } catch (err: any) {
       setAiReport({ status: 'failed', error: err.message });

@@ -1104,20 +1104,73 @@ app.post('/api/auth/signup', authRateLimiter, async (req, res) => {
 let cachedWorkingSmtpConfig: any = null;
 
 const GROQ_RELIABLE_MODELS = [
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
-  'qwen/qwen3-32b',
-  'groq/compound-mini',
-  'groq/compound'
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'qwen/qwen3.8-27b',
+  'allam-2-7b'
 ];
+
+const groqModelsCache = new Map<string, { models: string[]; expiresAt: number }>();
+
+async function getActiveGroqModelsForKey(apiKey: string): Promise<string[]> {
+  const clean = (apiKey || '').trim();
+  if (!clean) return [];
+  const cacheKey = clean.slice(-12);
+  const cached = groqModelsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.models;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${clean}` },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      const ids = Array.isArray(json?.data)
+        ? json.data.map((m: any) => String(m?.id || '').trim()).filter(Boolean)
+        : [];
+      if (ids.length > 0) {
+        groqModelsCache.set(cacheKey, { models: ids, expiresAt: Date.now() + 60_000 });
+        return ids;
+      }
+    }
+  } catch (_) {}
+  return [];
+}
+
+function orderCandidateGroqModels(requestedModels: string[], activeKeyModels: string[]): string[] {
+  const deduped = requestedModels.filter(Boolean).filter((m, i, arr) => arr.indexOf(m) === i);
+  if (!activeKeyModels || activeKeyModels.length === 0) return deduped;
+  const activeSet = new Set(activeKeyModels);
+  const matchingActive = deduped.filter((m) => activeSet.has(m));
+  // If key exposes active reliable models not in requested list, include them after matchingActive
+  const extraActive = GROQ_RELIABLE_MODELS.filter((m) => activeSet.has(m) && !matchingActive.includes(m));
+  const combined = [...matchingActive, ...extraActive];
+  return combined.length > 0 ? combined : deduped;
+}
+
+function getSafeMaxTokensForGroqModel(model: string, desiredMax: number = 3072): number {
+  const m = String(model || '').toLowerCase();
+  if (m.includes('qwen3.8') || m.includes('qwen')) {
+    return Math.min(desiredMax, 900);
+  }
+  return Math.min(4096, Math.max(256, desiredMax));
+}
 
 function normalizeGroqModel(requestedModel?: string, defaultModel?: string): string {
   const candidate = String(requestedModel || '').trim();
-  const fallback = String(defaultModel || '').trim() || 'llama-3.3-70b-versatile';
-  if (!candidate) return fallback === 'qwen/qwen3.8-27b' || fallback === 'qwen/qwen3.6-27b' ? 'llama-3.3-70b-versatile' : fallback;
-  if (candidate === 'qwen/qwen3.8-27b' || candidate === 'qwen/qwen3.6-27b') return 'qwen/qwen3-32b';
+  const rawFallback = String(defaultModel || '').trim();
+  const fallback = !rawFallback || rawFallback === 'qwen/qwen3-32b' || rawFallback === 'qwen/qwen3.6-27b'
+    ? 'openai/gpt-oss-120b'
+    : rawFallback;
+  if (!candidate) return fallback;
+  if (candidate === 'qwen/qwen3-32b' || candidate === 'qwen/qwen3.6-27b') return 'qwen/qwen3.8-27b';
   return candidate;
 }
 
@@ -2748,11 +2801,14 @@ app.post('/api/groq-chat', async (req, res) => {
     const groqKey = serverGroqConf.apiKey;
     const effectiveModel = normalizeGroqModel(model, serverGroqConf.defaultModel);
 
-    const candidateModels = [
+    const rawRequestedModels = [
       effectiveModel,
       serverGroqConf.defaultModel,
       ...GROQ_RELIABLE_MODELS
     ].filter(Boolean).filter((m, i, arr) => arr.indexOf(m) === i);
+
+    const activeKeyModels = groqKey ? await getActiveGroqModelsForKey(groqKey) : [];
+    const candidateModels = orderCandidateGroqModels(rawRequestedModels, activeKeyModels);
 
     let lastGroqError = '';
     let lastGroqStatus = 0;
@@ -2770,7 +2826,7 @@ app.post('/api/groq-chat', async (req, res) => {
               model: m,
               messages,
               temperature: Math.min(2.0, Math.max(0.0, Number(temperature) || 0.7)),
-              max_tokens: 2048
+              max_tokens: getSafeMaxTokensForGroqModel(m, 3072)
             })
           });
 
@@ -2783,6 +2839,11 @@ app.post('/api/groq-chat', async (req, res) => {
 
           if (response.ok) {
             const data = await response.json();
+            const contentText = data?.choices?.[0]?.message?.content;
+            if (!contentText || !String(contentText).trim()) {
+              lastGroqError = `Model ${m} returned empty completion content.`;
+              continue;
+            }
             const promptTokens = data?.usage?.prompt_tokens || 0;
             const completionTokens = data?.usage?.completion_tokens || 0;
             const totalTokens = data?.usage?.total_tokens || (promptTokens + completionTokens);
@@ -2813,7 +2874,7 @@ app.post('/api/groq-chat', async (req, res) => {
               source: 'server_proxy'
             });
 
-            // Persist real token telemetry to ai_usage table (include user_id if authenticated/provided)
+            // Persist real token telemetry to ai_usage table (omit total_tokens since it is GENERATED ALWAYS)
             try {
               const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
               let resolvedUserId: string | null = typeof userId === 'string' && uuidPattern.test(userId.trim()) ? userId.trim() : null;
@@ -2825,9 +2886,9 @@ app.post('/api/groq-chat', async (req, res) => {
 
               if (pgPool) {
                 await pgPool.query(
-                  `INSERT INTO public.ai_usage (user_id, provider, feature, prompt_tokens, completion_tokens, total_tokens, created_at)
-                   VALUES ($1, 'groq', 'groq_chat', $2, $3, $4, NOW())`,
-                  [resolvedUserId, promptTokens, completionTokens, totalTokens]
+                  `INSERT INTO public.ai_usage (user_id, provider, feature, prompt_tokens, completion_tokens, created_at)
+                   VALUES ($1, 'groq', 'groq_chat', $2, $3, NOW())`,
+                  [resolvedUserId, promptTokens, completionTokens]
                 );
               } else {
                 await supabase.from('ai_usage').insert({
@@ -2836,7 +2897,6 @@ app.post('/api/groq-chat', async (req, res) => {
                   feature: 'groq_chat',
                   prompt_tokens: promptTokens,
                   completion_tokens: completionTokens,
-                  total_tokens: totalTokens,
                   created_at: new Date().toISOString()
                 });
               }
@@ -3878,7 +3938,7 @@ app.post('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
       }
       await setStoredSetting('ai_api_keys', {
         groq: normalizedGroq.apiKey || '',
-        default_model: normalizedGroq.defaultModel || 'llama-3.3-70b-versatile'
+        default_model: normalizedGroq.defaultModel || 'openai/gpt-oss-120b'
       });
     }
 
@@ -4013,7 +4073,9 @@ app.post('/api/cbt/ai-mock-generate-questions', async (req, res) => {
     }
 
     const safeCount = Math.min(Math.max(1, Number(count) || 5), 15);
-    const model = normalizeGroqModel(mockConfig?.aiModel, serverGroqConf.defaultModel);
+    const preferredModel = normalizeGroqModel(mockConfig?.aiModel, serverGroqConf.defaultModel);
+    const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+    const candidateModels = orderCandidateGroqModels([preferredModel, serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
     const weakContext = Array.isArray(weakTopics) && weakTopics.length > 0 
       ? `Focus specifically on these weak topics: ${weakTopics.slice(0, 3).join(', ')}.` 
       : '';
@@ -4041,31 +4103,41 @@ Each object must match this schema:
   }
 ]`;
 
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${groqKey.trim()}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: 'You are an expert exam question generator for JAMB UTME. You output only raw valid JSON arrays.' },
-          { role: 'user', content: systemPrompt }
-        ],
-        temperature: mockConfig?.temperature ?? 0.3,
-        max_tokens: Math.min(3500, (safeCount * 250) + 500)
-      })
-    });
+    let content = '';
+    for (const m of candidateModels) {
+      try {
+        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey.trim()}`
+          },
+          body: JSON.stringify({
+            model: m,
+            messages: [
+              { role: 'system', content: 'You are an expert exam question generator for JAMB UTME. You output only raw valid JSON arrays.' },
+              { role: 'user', content: systemPrompt }
+            ],
+            temperature: mockConfig?.temperature ?? 0.3,
+            max_tokens: getSafeMaxTokensForGroqModel(m, Math.min(3500, (safeCount * 280) + 500))
+          })
+        });
 
-    if (!response.ok) {
-      const errText = await response.text();
-      console.warn('AI Mock Question Generation API error:', errText);
+        if (response.ok) {
+          const jsonRes = await response.json();
+          const raw = jsonRes.choices?.[0]?.message?.content || '';
+          if (raw.trim()) {
+            content = raw;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!content) {
       return res.status(200).json({ success: false, questions: [] });
     }
 
-    const jsonRes = await response.json();
-    let content = jsonRes.choices?.[0]?.message?.content || '';
     content = content.replace(/```json/gi, '').replace(/```/g, '').trim();
 
     let parsedQuestions: any[] = [];
@@ -4122,9 +4194,8 @@ app.post('/api/admin/test-groq', verifyAdminToken, async (req, res) => {
     }
 
     const preferredModel = normalizeGroqModel(model, serverConf.defaultModel);
-    const modelsToTry = [preferredModel, ...GROQ_RELIABLE_MODELS]
-      .filter(Boolean)
-      .filter((m, idx, arr) => arr.indexOf(m) === idx);
+    const activeKeyModels = await getActiveGroqModelsForKey(keyToTest);
+    const modelsToTry = orderCandidateGroqModels([preferredModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
 
     let lastStatus = 0;
     let lastError = '';
@@ -4653,23 +4724,36 @@ Output strictly raw JSON without markdown code fences or conversational greeting
     const serverGroqConf = await resolveServerGroqConfig(req);
     const groqKey = serverGroqConf.apiKey;
     if (groqKey) {
-      const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${groqKey}`
-        },
-        body: JSON.stringify({
-          model: serverGroqConf.defaultModel || 'llama-3.3-70b-versatile',
-          messages: [
-            { role: 'system', content: 'You are the official Scholars Resort CBT Bank Academic Engine. Output only valid JSON arrays.' },
-            { role: 'user', content: prompt }
-          ],
-          temperature: 0.2
-        })
-      });
-      const data = await gRes.json();
-      rawOutput = data?.choices?.[0]?.message?.content || '';
+      const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+      const simModels = orderCandidateGroqModels([serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
+      for (const m of simModels) {
+        try {
+          const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${groqKey}`
+            },
+            body: JSON.stringify({
+              model: m,
+              messages: [
+                { role: 'system', content: 'You are the official Scholars Resort CBT Bank Academic Engine. Output only valid JSON arrays.' },
+                { role: 'user', content: prompt }
+              ],
+              temperature: 0.2,
+              max_tokens: getSafeMaxTokensForGroqModel(m, 2048)
+            })
+          });
+          if (gRes.ok) {
+            const data = await gRes.json();
+            const c = data?.choices?.[0]?.message?.content || '';
+            if (c.trim()) {
+              rawOutput = c;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
     } else {
       rawOutput = JSON.stringify([
         {
@@ -6576,16 +6660,16 @@ app.post('/api/admin/repair-database', verifyAdminToken, async (req, res) => {
       }
     } catch {}
 
-    // 3. Ensure Literature Hub "The Life Changer" exists in settings
+    // 3. Verify recommended texts configuration (do not auto-seed obsolete default Use of English novel)
     try {
       const { data: novelSet } = await supabase
         .from('admin_settings')
         .select('setting_value')
-        .eq('setting_key', 'jamb_novels_db')
+        .eq('setting_key', 'recommended_texts_config')
         .maybeSingle();
 
-      if (!novelSet || !novelSet.setting_value) {
-        repairedItems.push('Verified and initialized JAMB prescribed novel database.');
+      if (novelSet?.setting_value) {
+        repairedItems.push('Verified prescribed recommended texts configuration.');
       }
     } catch {}
 
@@ -7570,7 +7654,7 @@ Respond STRICTLY in valid JSON format:
   }
 });
 
-// API Route: AI Generate Questions from Prescribed Textbooks / Chapters
+// API Route: AI Generate JAMB Questions from Prescribed Textbooks / Chapters
 app.post('/api/admin/generate-novel-questions', verifyAdminToken, async (req, res) => {
   try {
     const { bookTitle, chapterTitle, contextText, questionCount = 5, focusType = 'comprehensive' } = req.body || {};
@@ -7579,185 +7663,450 @@ app.post('/api/admin/generate-novel-questions', verifyAdminToken, async (req, re
     }
 
     const count = Math.min(25, Math.max(1, Number(questionCount) || 5));
-
-    // 1. Resolve active Groq or Gemini API Key
     const serverGroqConf = await resolveServerGroqConfig(req);
     const groqKey = serverGroqConf.apiKey;
-    let geminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-    if (!geminiKey || geminiKey.trim().length < 10) {
-      try {
-        const { data: dbKeys } = await supabase
-          .from('admin_settings')
-          .select('setting_key, setting_value')
-          .in('setting_key', ['ai_api_keys', 'api_keys', 'system_config']);
-        if (dbKeys) {
-          for (const row of dbKeys) {
-            const gk = row.setting_value?.gemini || row.setting_value?.geminiApiKey;
-            if (typeof gk === 'string' && gk.trim().length > 10 && !geminiKey) {
-              geminiKey = gk.trim();
-            }
-          }
-        }
-      } catch (_) {}
+
+    if (!groqKey || groqKey.trim().length < 10) {
+      return res.status(400).json({ success: false, error: 'No active Groq API key configured. Please set your Groq API key in AI Key & Telemetry.' });
     }
 
-    const systemPrompt = `You are a Chief Examiner for the Nigerian JAMB UTME board, specializing in the Compulsory Use of English novel and Literature in English prescribed texts.
-Your task is to generate exactly ${count} authentic, challenging JAMB-standard four-option multiple choice questions based strictly on the provided prescribed work and excerpt.
+    const systemPrompt = `You are a Chief Examiner for the Nigerian JAMB UTME board setting closed-book questions for the Use of English Compulsory Novel and Literature in English prescribed texts.
+Your task is to generate exactly ${count} authentic JAMB-standard four-option multiple choice questions based on the provided prescribed work and source content.
 Prescribed Work: "${bookTitle}"
-Chapter/Section: "${chapterTitle || 'General Excerpt'}"
+Chapter/Section: "${chapterTitle || 'Full Work'}"
 Question Focus: "${focusType}"
 
-Guidelines:
-1. Each question must test comprehension, specific character actions, dialogue, moral themes, or literary techniques (e.g., irony, metaphors, similes, symbolism, dramatic conflict).
-2. Four options prefixed with 'A) ', 'B) ', 'C) ', 'D) '.
-3. A single correct letter ('A', 'B', 'C', or 'D').
-4. A detailed pedagogical explanation citing the text.
-5. Provide a short 'passage' context excerpt (1-3 sentences) where applicable.
+CRITICAL JAMB EXAM STANDARD RULES:
+1. Set standalone JAMB UTME exam questions assuming the candidate has ALREADY read the book. NEVER write "According to the passage above" or rely on reading-comprehension spoon-feeding.
+2. Test plot causality, character actions & motivations, moral/thematic implications, dramatic irony, symbolism, speaker attribution, and literary devices.
+3. Four distinct options prefixed with 'A) ', 'B) ', 'C) ', 'D) '.
+4. Single correct letter ('A', 'B', 'C', or 'D').
+5. Clear, concise syllabus explanation citing specific events/characters from the book.
+6. Leave "passage" empty unless quoting one brief famous line of dialogue for literary analysis.
 
-Respond STRICTLY with valid JSON. Do not include markdown codeblocks or conversational text:
+Respond STRICTLY with valid JSON (no markdown codeblocks):
 {
   "questions": [
     {
-      "question": "Question text here?",
+      "question": "Authentic closed-book JAMB exam question here?",
       "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
       "correct": "A",
-      "explanation": "Detailed explanation here...",
-      "passage": "Context passage or quote here..."
+      "explanation": "Concise JAMB rationale referencing the book...",
+      "question_type": "character"
     }
   ]
 }`;
 
-    if (groqKey && groqKey.trim().length > 10) {
-      const groqModels = [serverGroqConf.defaultModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3-32b', 'openai/gpt-oss-20b'].filter((m, i, a) => m && a.indexOf(m) === i);
-      for (const m of groqModels) {
-        try {
-          const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${groqKey.trim()}`
-            },
-            body: JSON.stringify({
-              model: m,
-              messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: `Textbook Excerpt / Notes:\n\n${contextText.slice(0, 4500)}` }
-              ],
-              temperature: 0.5,
-              response_format: { type: 'json_object' }
-            })
-          });
+    const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+    const groqModels = orderCandidateGroqModels([serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
+    let lastErr = 'Groq model request failed';
 
-          if (groqRes.ok) {
-            const data = await groqRes.json();
-            const content = data?.choices?.[0]?.message?.content || '{}';
-            const parsed = JSON.parse(content);
-            const qList = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : []);
-            
-            if (qList.length > 0) {
-              const sanitized = qList.map((q: any, i: number) => ({
-                id: `ai_gen_${Date.now()}_${i}`,
-                question: String(q.question || '').trim(),
-                options: Array.isArray(q.options) && q.options.length >= 4 
-                  ? q.options.slice(0, 4).map((opt: string) => String(opt).trim())
-                  : ['A) Option A', 'B) Option B', 'C) Option C', 'D) Option D'],
-                correct: ['A', 'B', 'C', 'D'].includes(String(q.correct).toUpperCase().trim()) 
-                  ? String(q.correct).toUpperCase().trim() 
-                  : 'A',
-                explanation: String(q.explanation || `Reference: ${bookTitle}`).trim(),
-                passage: q.passage ? String(q.passage).trim() : undefined,
-                chapterTitle: chapterTitle || undefined,
-                bookTitle: bookTitle
-              }));
-
-              return res.json({ success: true, questions: sanitized, modelUsed: m });
-            }
-          }
-        } catch (groqErr) {
-          console.warn(`[Generate Novel Questions Groq ${m} warning]:`, groqErr);
-        }
-      }
-    }
-
-    if (geminiKey && geminiKey.trim().length > 10) {
+    for (const m of groqModels) {
       try {
-        const geminiPrompt = `${systemPrompt}\n\nTextbook Excerpt / Notes:\n${contextText.slice(0, 4500)}\n\nRespond with strictly valid JSON only:`;
-        const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey.trim()}`, {
+        const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey.trim()}`
+          },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: geminiPrompt }] }],
-            generationConfig: { responseMimeType: 'application/json' }
+            model: m,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: `Prescribed Text Content:\n\n${String(contextText).slice(0, 12000)}` }
+            ],
+            temperature: 0.4,
+            max_tokens: getSafeMaxTokensForGroqModel(m, 3072),
+            response_format: { type: 'json_object' }
           })
         });
 
-        if (gemRes.ok) {
-          const gemData = await gemRes.json();
-          const rawText = gemData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-          const parsed = JSON.parse(rawText.replace(/```json/g, '').replace(/```/g, '').trim());
+        if (groqRes.ok) {
+          const data = await groqRes.json();
+          const content = data?.choices?.[0]?.message?.content || '{}';
+          const parsed = JSON.parse(content);
           const qList = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : []);
+
           if (qList.length > 0) {
             const sanitized = qList.map((q: any, i: number) => ({
-              id: `ai_gen_gemini_${Date.now()}_${i}`,
-              question: String(q.question || '').trim(),
-              options: Array.isArray(q.options) && q.options.length >= 4 
+              id: `ai_gen_${Date.now()}_${i}`,
+              question: String(q.question || q.question_text || '').trim(),
+              options: Array.isArray(q.options) && q.options.length >= 4
                 ? q.options.slice(0, 4).map((opt: string) => String(opt).trim())
                 : ['A) Option A', 'B) Option B', 'C) Option C', 'D) Option D'],
-              correct: ['A', 'B', 'C', 'D'].includes(String(q.correct).toUpperCase().trim()) 
-                ? String(q.correct).toUpperCase().trim() 
+              correct: ['A', 'B', 'C', 'D'].includes(String(q.correct || q.correct_answer).toUpperCase().trim())
+                ? String(q.correct || q.correct_answer).toUpperCase().trim()
                 : 'A',
               explanation: String(q.explanation || `Reference: ${bookTitle}`).trim(),
-              passage: q.passage ? String(q.passage).trim() : undefined,
+              question_type: String(q.question_type || focusType || 'jamb_objective').trim(),
               chapterTitle: chapterTitle || undefined,
-              bookTitle: bookTitle
+              bookTitle
             }));
-            return res.json({ success: true, questions: sanitized });
+
+            return res.json({ success: true, questions: sanitized, modelUsed: m });
           }
+        } else {
+          const errJson = await groqRes.json().catch(() => ({}));
+          lastErr = errJson?.error?.message || `Groq HTTP ${groqRes.status}`;
         }
-      } catch (gemErr) {
-        console.warn('[Generate Novel Questions Gemini warning]:', gemErr);
+      } catch (groqErr: any) {
+        lastErr = groqErr?.message || String(groqErr);
       }
     }
 
-    // Contextual fallback generation if Groq is unavailable
-    const sentences = contextText.split(/(?<=[.!?])\s+/).filter(s => s.trim().length > 20);
-    const fallbackQuestions = [
-      {
-        id: `ai_gen_fallback_${Date.now()}_1`,
-        question: `According to the excerpt from "${bookTitle}" (${chapterTitle || 'Prescribed Text'}), what is the primary significance of the events described?`,
-        options: [
-          `A) ${sentences[0]?.trim() || 'Characters must balance personal ambition with moral integrity.'}`,
-          `B) Material wealth is celebrated without regard to character or truth.`,
-          `C) The protagonist disavows their background entirely.`,
-          `D) Traditional leadership refuses to engage with youth.`
-        ],
-        correct: 'A',
-        explanation: `In "${bookTitle}", the core takeaway highlights: ${sentences[0]?.trim() || 'the moral and educational progression of the characters'}.`,
-        passage: sentences.slice(0, 2).join(' ') || undefined,
-        bookTitle,
-        chapterTitle
-      },
-      {
-        id: `ai_gen_fallback_${Date.now()}_2`,
-        question: `What primary theme is explored in "${bookTitle}" as demonstrated in this chapter?`,
-        options: [
-          'A) Moral discipline, integrity, and the consequences of deception',
-          'B) Naval commerce in 19th-century Europe',
-          'C) Astronomical navigation and cartography',
-          'D) Indifference towards education and family values'
-        ],
-        correct: 'A',
-        explanation: `A central theme throughout "${bookTitle}" emphasizes how integrity, moral responsibility, and caution protect students from pitfalls.`,
-        passage: sentences.slice(1, 3).join(' ') || undefined,
-        bookTitle,
-        chapterTitle
-      }
-    ];
-
-    return res.json({ success: true, questions: fallbackQuestions.slice(0, count) });
+    return res.status(502).json({ success: false, error: `Could not generate JAMB questions with Groq AI: ${lastErr}` });
   } catch (err: any) {
     console.error('[API /api/admin/generate-novel-questions Error]', err);
     return res.status(500).json({ success: false, error: err?.message || 'Failed to generate questions' });
+  }
+});
+
+// API Route: Full Recommended Textbook AI Analyzer & Standalone JAMB Question Synthesizer
+app.post('/api/admin/analyze-recommended-text', verifyAdminToken, async (req, res) => {
+  try {
+    const {
+      title,
+      author = 'Official JAMB Author',
+      subjectName = 'Use of English',
+      genre = 'Compulsory UTME Novel',
+      description = '',
+      rawText = '',
+      pdfUrl = '',
+      questionCount = 15,
+      setAsActiveEnglishNovel = subjectName === 'Use of English',
+      publishToBank = true
+    } = req.body || {};
+
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ success: false, error: 'Book title is required.' });
+    }
+    const cleanText = String(rawText || '').trim();
+    if (cleanText.length < 100) {
+      return res.status(400).json({ success: false, error: 'Please upload a readable textbook file or paste at least 100 characters of the book text for AI analysis.' });
+    }
+
+    const serverGroqConf = await resolveServerGroqConfig(req);
+    const groqKey = serverGroqConf.apiKey;
+    if (!groqKey || groqKey.trim().length < 10) {
+      return res.status(400).json({ success: false, error: 'Groq API key is missing. Configure your Groq key in Admin AI Settings first.' });
+    }
+
+    const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+    const modelsToTry = orderCandidateGroqModels([serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
+
+    // Sample across start, middle, and end if document is very long so Groq captures the complete narrative arc
+    let sampledText = cleanText;
+    if (cleanText.length > 18000) {
+      const seg = 5800;
+      const midStart = Math.floor(cleanText.length / 2) - Math.floor(seg / 2);
+      sampledText =
+        `[BEGINNING SECTION]\n${cleanText.slice(0, seg)}\n\n` +
+        `[MIDDLE SECTION]\n${cleanText.slice(midStart, midStart + seg)}\n\n` +
+        `[CLOSING SECTION]\n${cleanText.slice(-seg)}`;
+    }
+
+    const desiredQs = Math.min(30, Math.max(5, Number(questionCount) || 15));
+
+    const analysisPrompt = `You are a Chief Examiner for JAMB UTME analyzing the newly prescribed textbook "${String(title).trim()}" by ${String(author).trim()} for ${subjectName}.
+
+Analyze the uploaded book text thoroughly and return STRICT valid JSON (no markdown fences) matching this exact schema:
+{
+  "overview": "Concise 3-4 sentence overall plot and thematic summary of the book.",
+  "majorThemes": ["Theme 1", "Theme 2", "Theme 3"],
+  "characters": [
+    { "name": "Character Name", "role": "Protagonist / Antagonist / Supporting", "traits": "Key actions & moral traits" }
+  ],
+  "literaryDevices": ["Irony", "Symbolism", "Foreshadowing"],
+  "chapters": [
+    {
+      "chapterNumber": 1,
+      "title": "Chapter / Section Title",
+      "summary": "Clear summary of events in this chapter",
+      "keyThemes": ["Theme A"],
+      "charactersInvolved": ["Character A", "Character B"],
+      "literaryDevices": ["Device A"],
+      "keyQuotes": ["Short memorable quote if present"]
+    }
+  ],
+  "questions": [
+    {
+      "question": "Authentic closed-book JAMB UTME objective question (NO 'according to the passage above' phrasing)",
+      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+      "correct": "A",
+      "explanation": "Clear explanation referencing exact book events/characters/themes",
+      "chapterNumber": 1,
+      "questionType": "character|theme|plot|literary_device|inference",
+      "difficulty": "medium"
+    }
+  ]
+}
+
+CRITICAL INSTRUCTIONS:
+- Generate AT LEAST ${desiredQs} standalone JAMB UTME multiple-choice questions distributed across plot, character motivation, moral themes, irony/symbolism, and key turning points.
+- Set questions AS REAL JAMB UTME EXAM QUESTIONS assuming the candidate already read the book (do NOT copy raw paragraphs as comprehension passages for students to read).
+- Break the text into logical chapters/sections (up to 8 key chapters/sections).`;
+
+    let analyzed: any = null;
+    let modelUsed = '';
+    let lastError = 'AI analysis failed';
+
+    for (const m of modelsToTry) {
+      try {
+        const aiRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey.trim()}`
+          },
+          body: JSON.stringify({
+            model: m,
+            messages: [
+              { role: 'system', content: analysisPrompt },
+              { role: 'user', content: `Book Title: ${title}\nAuthor: ${author}\nGenre: ${genre}\n\nUploaded Book Text:\n${sampledText}` }
+            ],
+            temperature: 0.35,
+            max_tokens: getSafeMaxTokensForGroqModel(m, 3800),
+            response_format: { type: 'json_object' }
+          })
+        });
+
+        if (aiRes.ok) {
+          const data = await aiRes.json();
+          const rawOut = data?.choices?.[0]?.message?.content || '';
+          if (rawOut.trim()) {
+            const cleaned = rawOut.replace(/```json/gi, '').replace(/```/g, '').trim();
+            analyzed = JSON.parse(cleaned);
+            modelUsed = m;
+            break;
+          }
+        } else {
+          const errJ = await aiRes.json().catch(() => ({}));
+          lastError = errJ?.error?.message || `Groq HTTP ${aiRes.status}`;
+        }
+      } catch (e: any) {
+        lastError = e?.message || String(e);
+      }
+    }
+
+    if (!analyzed || !Array.isArray(analyzed.questions)) {
+      return res.status(502).json({ success: false, error: `Groq book analysis failed: ${lastError}` });
+    }
+
+    const cleanSlug = String(title).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `book-${Date.now()}`;
+    const resolvedDesc = String(description || analyzed.overview || 'Prescribed JAMB UTME recommended textbook.').trim();
+
+    // Resolve canonical subject_id
+    let subjectId: string | null = null;
+    try {
+      const subRes = await queryPostgres(`SELECT id FROM public.subjects WHERE lower(name) = lower($1) LIMIT 1`, [subjectName]);
+      subjectId = subRes.rows?.[0]?.id || null;
+    } catch (_) {}
+
+    // 1. Upsert into public.textbooks
+    const tbRes = await queryPostgres(
+      `INSERT INTO public.textbooks (
+        book_slug, title, author, subject_id, subject_name, genre, description, file_url,
+        raw_text_excerpt, ai_analysis, analysis_status, is_compulsory_english, is_active, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, true, NOW())
+      ON CONFLICT (book_slug) WHERE book_slug IS NOT NULL
+      DO UPDATE SET
+        title = EXCLUDED.title,
+        author = EXCLUDED.author,
+        subject_id = COALESCE(EXCLUDED.subject_id, public.textbooks.subject_id),
+        subject_name = EXCLUDED.subject_name,
+        genre = EXCLUDED.genre,
+        description = EXCLUDED.description,
+        file_url = COALESCE(NULLIF(EXCLUDED.file_url, ''), public.textbooks.file_url),
+        raw_text_excerpt = EXCLUDED.raw_text_excerpt,
+        ai_analysis = EXCLUDED.ai_analysis,
+        analysis_status = EXCLUDED.analysis_status,
+        is_compulsory_english = EXCLUDED.is_compulsory_english,
+        is_active = true,
+        updated_at = NOW()
+      RETURNING id`,
+      [
+        cleanSlug,
+        String(title).trim(),
+        String(author).trim(),
+        subjectId,
+        subjectName,
+        genre,
+        resolvedDesc,
+        pdfUrl || null,
+        cleanText.slice(0, 6000),
+        JSON.stringify({
+          overview: analyzed.overview || resolvedDesc,
+          majorThemes: Array.isArray(analyzed.majorThemes) ? analyzed.majorThemes : [],
+          characters: Array.isArray(analyzed.characters) ? analyzed.characters : [],
+          literaryDevices: Array.isArray(analyzed.literaryDevices) ? analyzed.literaryDevices : [],
+          modelUsed,
+          analyzedAt: new Date().toISOString()
+        }),
+        publishToBank ? 'published' : 'analyzed',
+        subjectName === 'Use of English' || setAsActiveEnglishNovel
+      ]
+    );
+
+    const textbookId: string = tbRes.rows[0].id;
+
+    // 2. Replace chapters & insert analyzed chapters
+    await queryPostgres(`DELETE FROM public.textbook_chapters WHERE textbook_id = $1`, [textbookId]);
+    const rawChapters = Array.isArray(analyzed.chapters) && analyzed.chapters.length > 0
+      ? analyzed.chapters
+      : [{ chapterNumber: 1, title: `${title} Overview`, summary: analyzed.overview || resolvedDesc, keyThemes: analyzed.majorThemes || [], charactersInvolved: [] }];
+
+    const chapterIdByNum = new Map<number, string>();
+    const chapterObjList: any[] = [];
+
+    for (let i = 0; i < rawChapters.length; i++) {
+      const ch = rawChapters[i];
+      const chNum = Number(ch.chapterNumber) || (i + 1);
+      const chInsert = await queryPostgres(
+        `INSERT INTO public.textbook_chapters (
+          textbook_id, chapter_number, title, summary, key_themes, characters_involved, literary_devices, key_quotes, updated_at
+        ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, NOW())
+        RETURNING id`,
+        [
+          textbookId,
+          chNum,
+          String(ch.title || `Chapter ${chNum}`).trim(),
+          String(ch.summary || '').trim(),
+          JSON.stringify(Array.isArray(ch.keyThemes) ? ch.keyThemes : []),
+          JSON.stringify(Array.isArray(ch.charactersInvolved) ? ch.charactersInvolved : []),
+          JSON.stringify(Array.isArray(ch.literaryDevices) ? ch.literaryDevices : []),
+          JSON.stringify(Array.isArray(ch.keyQuotes) ? ch.keyQuotes : [])
+        ]
+      );
+      const chUuid = chInsert.rows[0].id;
+      chapterIdByNum.set(chNum, chUuid);
+      chapterObjList.push({
+        id: chNum,
+        chapterNumber: chNum,
+        title: String(ch.title || `Chapter ${chNum}`).trim(),
+        summary: String(ch.summary || '').trim(),
+        keyThemes: Array.isArray(ch.keyThemes) ? ch.keyThemes : [],
+        charactersInvolved: Array.isArray(ch.charactersInvolved) ? ch.charactersInvolved : [],
+        literaryDevices: Array.isArray(ch.literaryDevices) ? ch.literaryDevices : [],
+        keyQuotes: Array.isArray(ch.keyQuotes) ? ch.keyQuotes : [],
+        sampleQuestions: [] as any[]
+      });
+    }
+
+    // 3. Replace textbook_questions for this textbook & optionally publish to questions bank
+    await queryPostgres(`DELETE FROM public.textbook_questions WHERE textbook_id = $1`, [textbookId]);
+
+    const formattedQuestions: any[] = [];
+    for (let i = 0; i < analyzed.questions.length; i++) {
+      const q = analyzed.questions[i];
+      const qText = String(q.question || '').trim();
+      const opts = Array.isArray(q.options) && q.options.length >= 4
+        ? q.options.slice(0, 4).map((o: string) => String(o).trim())
+        : ['A) Option A', 'B) Option B', 'C) Option C', 'D) Option D'];
+      const corr = ['A', 'B', 'C', 'D'].includes(String(q.correct || 'A').toUpperCase().trim())
+        ? String(q.correct).toUpperCase().trim()
+        : 'A';
+      const exp = String(q.explanation || `Reference: ${title}`).trim();
+      const chNum = Number(q.chapterNumber) || 1;
+      const chUuid = chapterIdByNum.get(chNum) || chapterIdByNum.values().next().value || null;
+      const qType = String(q.questionType || 'jamb_objective').trim();
+      const diff = ['easy', 'medium', 'hard'].includes(String(q.difficulty || '').toLowerCase())
+        ? String(q.difficulty).toLowerCase()
+        : 'medium';
+
+      if (!qText) continue;
+
+      let syncedId: string | null = null;
+      if (publishToBank && subjectId) {
+        try {
+          const syncedRes = await queryPostgres(
+            `INSERT INTO public.questions (
+              subject_id, question_text, options, correct_answer, explanation, difficulty, is_active, created_at
+            ) VALUES ($1, $2, $3::jsonb, $4, $5, $6, true, NOW())
+            RETURNING id`,
+            [subjectId, qText, JSON.stringify(opts), corr, exp, diff]
+          );
+          syncedId = syncedRes.rows?.[0]?.id || null;
+        } catch (_) {}
+      }
+
+      const tqInsert = await queryPostgres(
+        `INSERT INTO public.textbook_questions (
+          textbook_id, chapter_id, subject_name, question_text, options, correct_answer, explanation, question_type, difficulty, is_published, synced_question_id
+        ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
+        RETURNING id`,
+        [textbookId, chUuid, subjectName, qText, JSON.stringify(opts), corr, exp, qType, diff, Boolean(publishToBank), syncedId]
+      );
+
+      const formattedQ = {
+        id: tqInsert.rows[0].id,
+        question: qText,
+        options: opts,
+        correct: corr,
+        explanation: exp,
+        bookTitle: String(title).trim(),
+        chapterTitle: chapterObjList.find(c => c.chapterNumber === chNum)?.title || chapterObjList[0]?.title
+      };
+      formattedQuestions.push(formattedQ);
+
+      const targetCh = chapterObjList.find(c => c.chapterNumber === chNum) || chapterObjList[0];
+      if (targetCh) {
+        targetCh.sampleQuestions.push(formattedQ);
+      }
+    }
+
+    // 4. Sync with admin_settings.jamb_novels_db and recommended_texts_config
+    const newBookObj = {
+      id: cleanSlug,
+      textbookDbId: textbookId,
+      title: String(title).trim(),
+      author: String(author).trim(),
+      genre,
+      subjectName,
+      description: resolvedDesc,
+      coverColor: subjectName === 'Use of English' ? 'from-emerald-600/30 to-teal-900/30' : 'from-indigo-600/30 to-slate-900/30',
+      pdfUrl: pdfUrl || undefined,
+      aiAnalysis: {
+        overview: analyzed.overview,
+        majorThemes: analyzed.majorThemes || [],
+        characters: analyzed.characters || [],
+        literaryDevices: analyzed.literaryDevices || []
+      },
+      chapters: chapterObjList,
+      createdAt: new Date().toISOString()
+    };
+
+    const existingBooks = await getStoredSetting('jamb_novels_db', []);
+    const filtered = (Array.isArray(existingBooks) ? existingBooks : []).filter((b: any) => b.id !== cleanSlug && b.id !== 'the-life-changer');
+    const updatedBooks = [newBookObj, ...filtered];
+    await setStoredSetting('jamb_novels_db', updatedBooks);
+
+    if (setAsActiveEnglishNovel || subjectName === 'Use of English') {
+      const existingRec = await getStoredSetting('recommended_texts_config', {});
+      await setStoredSetting('recommended_texts_config', {
+        includePrescribedTextsInLitMock: true,
+        litPrescribedQuestionCount: 15,
+        activeLiteratureBookIds: ['second-class-citizen', 'the-lion-and-the-jewel', 'look-back-in-anger', 'wuthering-heights'],
+        ...(typeof existingRec === 'object' ? existingRec : {}),
+        includeNovelInEnglishMock: Boolean(publishToBank),
+        novelQuestionCountInEnglish: Math.min(15, Math.max(5, Number(existingRec?.novelQuestionCountInEnglish) || 10)),
+        activeEnglishNovelId: cleanSlug,
+        updatedAt: new Date().toISOString()
+      });
+    }
+
+    return res.json({
+      success: true,
+      textbookId,
+      book: newBookObj,
+      chaptersCount: chapterObjList.length,
+      questionsCount: formattedQuestions.length,
+      questions: formattedQuestions,
+      analysis: newBookObj.aiAnalysis,
+      modelUsed
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/analyze-recommended-text Error]', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to analyze recommended textbook' });
   }
 });
 

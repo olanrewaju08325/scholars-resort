@@ -148,18 +148,23 @@ Do not wrap in markdown or backticks, just raw valid JSON.`;
 
       let generatedCards: { front: string; back: string }[] = [];
 
-      try {
-        const text = await callGroqAPI([{ role: 'user', content: prompt }], 'llama-3.3-70b-versatile', 0.5);
-        const parsed = safeParseAIJSON(text);
+      const text = await callGroqAPI(
+        [
+          {
+            role: 'system',
+            content: 'You are a Nigerian UTME/JAMB exam expert. Output ONLY a valid JSON array of flashcards.'
+          },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true, temperature: 0.5 }
+      );
+      const parsed = safeParseAIJSON(text);
 
-        if (Array.isArray(parsed)) {
-          generatedCards = parsed.map((item: any) => ({
-            front: String(item.front || item.front_text || item.question || item.term || item.title || '').trim(),
-            back: String(item.back || item.back_text || item.answer || item.definition || item.description || item.explanation || '').trim()
-          })).filter(c => c.front.length > 0 && c.back.length > 0);
-        }
-      } catch (parseErr) {
-        console.warn('AI Flashcards raw response parse warning, using fallback:', parseErr);
+      if (Array.isArray(parsed)) {
+        generatedCards = parsed.map((item: any) => ({
+          front: String(item.front || item.front_text || item.question || item.term || item.title || '').trim(),
+          back: String(item.back || item.back_text || item.answer || item.definition || item.description || item.explanation || '').trim()
+        })).filter(c => c.front.length > 0 && c.back.length > 0);
       }
 
       if (generatedCards.length === 0) {

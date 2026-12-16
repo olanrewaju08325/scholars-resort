@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,7 +15,7 @@ import { toast } from 'sonner';
 
 export const JambNovelHub = () => {
   const [books, setBooks] = useState<LiteratureBook[]>([]);
-  const [selectedBookId, setSelectedBookId] = useState<string>('the-life-changer');
+  const [selectedBookId, setSelectedBookId] = useState<string>('');
   const [selectedChapter, setSelectedChapter] = useState<NovelChapter | null>(null);
   const [activeQuizMode, setActiveQuizMode] = useState(false);
   const [viewingPdfMode, setViewingPdfMode] = useState(false);
@@ -38,7 +38,7 @@ export const JambNovelHub = () => {
 
   // Dedicated Novel CBT Drill Arena State
   const [drillStatus, setDrillStatus] = useState<'setup' | 'testing' | 'submitted'>('setup');
-  const [drillBookId, setDrillBookId] = useState<string>('the-life-changer');
+  const [drillBookId, setDrillBookId] = useState<string>('');
   const [drillChapterScope, setDrillChapterScope] = useState<number | 'all'>('all');
   const [drillPacing, setDrillPacing] = useState<'timed' | 'untimed'>('timed');
   const [drillTimeLimitMinutes, setDrillTimeLimitMinutes] = useState<number>(15);
@@ -51,104 +51,36 @@ export const JambNovelHub = () => {
   const [drillReviewFilter, setDrillReviewFilter] = useState<'all' | 'incorrect' | 'flagged'>('all');
   const [drillPaletteOpen, setDrillPaletteOpen] = useState(false);
 
-  const matrixQuestions = [
-    {
-      category: "Character Concept Matching",
-      question: "Which of the following describes SALMA from 'The Life Changer'?",
-      options: [
-        "A confident, outspoken, and highly independent girl who unfortunately gets involved in exam malpractice.",
-        "A quiet, silent orphan boy who lives a mystifying life and gets caught up in a kidnapping ring.",
-        "The bright young daughter of the family who easily challenges her French language teacher with grammar rules.",
-        "The wealthy local politician who uses his influence to buy expensive gifts for campus girls."
-      ],
-      correct: 0,
-      explanation: "Salma represents independence and outspokenness. However, her pressure to pass leads her into exam malpractice, which forms a major moral lesson of the novel."
-    },
-    {
-      category: "Character Concept Matching",
-      question: "Which option best matches TALLE?",
-      options: [
-        "The student who gains admission into University of Lafayette with a high UTME score.",
-        "The silent, quiet man in Lafayette who becomes suddenly rich but is exposed as part of a kidnapping conspiracy.",
-        "The friendly female roommate who helps Salma reflect on her moral choices.",
-        "The Dean of Student Affairs who forgives Salma after her hearing."
-      ],
-      correct: 1,
-      explanation: "Talle is known as the 'quiet one' in Lafayette. His sudden wealth causes suspicion, and he's eventually arrested as an accomplice in a kidnapping ring."
-    },
-    {
-      category: "Character Concept Matching",
-      question: "Who is Omar and what is his academic accomplishment?",
-      options: [
-        "The eldest son who was admitted to study Law with an outstanding UTME score of 230.",
-        "Bint's elder brother who dropped out of school to become a local merchant.",
-        "The school taxi driver who gives moral advice to female students.",
-        "The security officer who arrested Talle in the village of Lafayette."
-      ],
-      correct: 0,
-      explanation: "Omar is the first-born child in the family, who makes his mother proud by gaining admission into the University of Lafayette to study Law with a 230 UTME score."
-    },
-    {
-      category: "Literary Device Matching",
-      question: "What literary device is used in the quote: 'Trust is a fragile thing, like a mirror once broken...'?",
-      options: [
-        "Metaphor - It direct compares trust to a mirror without using comparative words.",
-        "Simile - It compares trust's fragility directly to a broken mirror using 'like'.",
-        "Onomatopoeia - It imitates the physical sound of breaking glass.",
-        "Personification - It gives trust human attributes and emotions."
-      ],
-      correct: 1,
-      explanation: "The quote uses 'like a mirror once broken...', which is a classic Simile comparing trust's fragility directly using the word 'like'."
-    },
-    {
-      category: "Scene Mood Matching",
-      question: "Which mood best captures the 'French class incident' with Bint in Chapter 1?",
-      options: [
-        "High tension and grief as students struggle to pass their final exams.",
-        "Humorous defiance and brilliant lightheartedness as Bint outwits her teacher.",
-        "Tense panic and fear of strict school administrators.",
-        "Boredom and disinterest as students sleep through lessons."
-      ],
-      correct: 1,
-      explanation: "Bint's interaction with her French teacher, where she uses her knowledge to challenge him playfully, creates a lighthearted, humorous, and proud mood in the household."
-    },
-    {
-      category: "Character Concept Matching",
-      question: "Who is Kabir in 'The Life Changer'?",
-      options: [
-        "A notorious gambler and fraudster who eventually swindles Salma's associates of their cash.",
-        "The brilliant French teacher who inspires Bint's love for language.",
-        "The honest shopkeeper who gives free grocery items to Lafayette orphans.",
-        "The Vice Chancellor of University of Lafayette."
-      ],
-      correct: 0,
-      explanation: "Kabir is a gambling addict who tricks Salma's friends out of a large sum of money. He represents the destructive nature of greed and vice."
-    },
-    {
-      category: "Theme & Quote Matching",
-      question: "Who says: 'He who has knowledge but cannot communicate it is no better than him who has no knowledge at all'?",
-      options: [
-        "Daddy (Omar and Bint's father), quoting Dr. Samuel Johnson to emphasize speaking and communication.",
-        "Salma, during her defense before the exam malpractice committee.",
-        "The French teacher, when Bint failed to answer his introductory greetings.",
-        "The District Head of Lafayette, when interrogating Talle."
-      ],
-      correct: 0,
-      explanation: "This famous quote belongs to Dr. Samuel Johnson, and is cited by Daddy to teach his daughters the supreme value of communication and expressive knowledge."
-    },
-    {
-      category: "Character Concept Matching",
-      question: "Which role does HABIB play in the novel?",
-      options: [
-        "A corrupt but wealthy politician who attempts to lure young female students with luxury gifts.",
-        "The university registrar who strictly enforces anti-malpractice rules.",
-        "The local police officer who arrests Kabir at the gambling den.",
-        "Omar's favorite university roommate."
-      ],
-      correct: 0,
-      explanation: "Habib is a wealthy politician who represents external material temptations targeting female campus students, attempting to gain favor through expensive gifts."
-    }
-  ];
+  // Build Concept Matrix questions dynamically from live published JAMB texts (closed-book exam style)
+  const matrixQuestions = useMemo(() => {
+    const items: Array<{
+      category: string;
+      question: string;
+      options: string[];
+      correct: number;
+      explanation: string;
+    }> = [];
+
+    books.forEach((bk) => {
+      bk.chapters?.forEach((ch) => {
+        ch.sampleQuestions?.forEach((q) => {
+          const letter = String(q.correct || 'A').trim().toUpperCase().charAt(0);
+          const correctIdx = Math.max(0, Math.min(3, ['A', 'B', 'C', 'D'].indexOf(letter)));
+          if (q.question && Array.isArray(q.options) && q.options.length >= 4) {
+            items.push({
+              category: `${bk.title} • ${bk.genre}`,
+              question: q.question,
+              options: q.options.slice(0, 4).map((o) => o.replace(/^[A-D]\)\s*/, '')),
+              correct: correctIdx,
+              explanation: q.explanation || `Reference: ${bk.title} (${ch.title})`
+            });
+          }
+        });
+      });
+    });
+
+    return items.slice(0, 10);
+  }, [books]);
 
   // Lock State
   const [isLocked, setIsLocked] = useState(false);
@@ -167,6 +99,7 @@ export const JambNovelHub = () => {
         setBooks(data);
         if (data.length > 0) {
           setSelectedBookId(data[0].id);
+          setDrillBookId(data[0].id);
           if (data[0].chapters.length > 0) {
             setSelectedChapter(data[0].chapters[0]);
           }
@@ -275,7 +208,7 @@ export const JambNovelHub = () => {
               id: q.id || `drill_${targetBook.id}_ch${ch.id}_${idx}`,
               bookTitle: targetBook.title,
               chapterTitle: ch.title,
-              passage: q.passage || ch.summary?.slice(0, 280) || `Based on "${targetBook.title}" (${ch.title})`
+              passage: q.passage || undefined
             });
           });
         }
@@ -289,7 +222,7 @@ export const JambNovelHub = () => {
             id: q.id || `drill_${targetBook.id}_ch${targetCh.id}_${idx}`,
             bookTitle: targetBook.title,
             chapterTitle: targetCh.title,
-            passage: q.passage || targetCh.summary?.slice(0, 280) || `Based on "${targetBook.title}" (${targetCh.title})`
+            passage: q.passage || undefined
           });
         });
       }
@@ -445,6 +378,10 @@ export const JambNovelHub = () => {
 
             <Button 
               onClick={() => {
+                if (matrixQuestions.length === 0) {
+                  toast.info('No prescribed novel questions are available yet for this drill.');
+                  return;
+                }
                 setShowMatrixGame(true);
                 setMatrixQIndex(0);
                 setSelectedMatrixAns(null);
@@ -458,6 +395,19 @@ export const JambNovelHub = () => {
           </div>
         </div>
       </div>
+
+      {/* Notice if Compulsory Use of English Novel has not yet been uploaded by Admin */}
+      {!books.some(b => b.subjectName === 'Use of English' || b.genre.toLowerCase().includes('compulsory')) && (
+        <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-start gap-3 text-xs">
+          <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-foreground">Compulsory Use of English Novel Update Pending</p>
+            <p className="text-muted-foreground mt-0.5">
+              The new compulsory Use of English reading text is awaiting upload by the academic team. Meanwhile, Literature in English prescribed texts below remain available for closed-book JAMB UTME practice.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* DEDICATED NOVEL CBT DRILL & TESTING ARENA */}
       {hubTab === 'cbt_drill' && (
@@ -474,7 +424,7 @@ export const JambNovelHub = () => {
                       Dedicated Novel & Literature CBT Simulator
                     </CardTitle>
                     <CardDescription className="text-xs sm:text-sm mt-1 max-w-2xl leading-relaxed">
-                      Practice official JAMB UTME questions extracted directly from prescribed novels (e.g. <em>The Life Changer</em>) and literature texts. Answer passage comprehension excerpts and character scenarios under timed exam conditions.
+                      Practice closed-book JAMB UTME objective questions based on the official prescribed Use of English novel and Literature texts under timed exam conditions.
                     </CardDescription>
                   </div>
 
@@ -573,7 +523,7 @@ export const JambNovelHub = () => {
                         {currentDrillBook?.title} ({currentDrillBook?.genre})
                       </h4>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
-                        Author: {currentDrillBook?.author} • Total chapters: {currentDrillBook?.chapters.length || 0} • Features reading passages and character citations
+                        Author: {currentDrillBook?.author} • Total chapters: {currentDrillBook?.chapters.length || 0} • Closed-book UTME objective testing
                       </p>
                     </div>
                   </div>
@@ -1031,7 +981,7 @@ export const JambNovelHub = () => {
           <div className="relative">
             <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
             <Input
-              placeholder="Search by chapter title, character (e.g. Omar, Talle, Salma), theme, or plot keyword..."
+              placeholder="Search by chapter title, character name, theme, or plot keyword..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 h-10 text-xs bg-card border-border"

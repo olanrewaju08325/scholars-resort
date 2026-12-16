@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Clock, Sun, Sunset, Moon, CheckCircle2, Circle, Loader2, BrainCircuit, Sparkles } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
-import { callGroqAPI } from '@/services/aiService';
+import { callGroqAPI, safeParseAIJSON } from '@/services/aiService';
 import { toast } from 'sonner';
 
 interface ScheduleTask {
@@ -178,13 +178,15 @@ Return ONLY valid JSON with this structure:
 }
 Include 2 tasks per slot. Titles must be specific (subject + topic).`;
 
-      const responseText = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const responseText = await callGroqAPI(
+        [
+          { role: 'system', content: 'You are a JAMB study planner. Return ONLY valid JSON.' },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true }
+      );
 
-      const jsonStart = responseText.indexOf('{');
-      const jsonEnd = responseText.lastIndexOf('}');
-      if (jsonStart === -1) throw new Error('No JSON found in response');
-
-      const parsed = JSON.parse(responseText.substring(jsonStart, jsonEnd + 1));
+      const parsed = safeParseAIJSON(responseText);
 
       // Delete today's existing tasks and insert new ones
       await supabase.from('study_plan_tasks').delete().eq('user_id', profile.id).eq('date', today);

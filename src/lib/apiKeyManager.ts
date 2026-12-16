@@ -131,7 +131,7 @@ export async function getGroqApiKey(): Promise<string> {
         if (data && data.length > 0) {
           for (const row of data) {
             const val =
-              row.setting_value?.groq ||
+              (typeof row.setting_value?.groq === 'object' ? row.setting_value?.groq?.apiKey : row.setting_value?.groq) ||
               row.setting_value?.groq_key ||
               row.setting_value?.groq_api_key ||
               row.setting_value?.apiKey ||

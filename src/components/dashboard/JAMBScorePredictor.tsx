@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Loader2, BrainCircuit, TrendingUp, AlertTriangle, GraduationCap, Target, Sparkles, Calendar } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
-import { callGroqAPI } from '@/services/aiService';
+import { callGroqAPI, safeParseAIJSON } from '@/services/aiService';
 
 interface PredictionResult {
   predicted_score: number;
@@ -156,12 +156,14 @@ Return STRICT JSON format:
 
 Do NOT include any emojis anywhere in your output. Return ONLY valid JSON.`;
 
-      const content = await callGroqAPI([{ role: 'user', content: prompt }]);
-      const jsonStart = content.indexOf('{');
-      const jsonEnd = content.lastIndexOf('}');
-      if (jsonStart === -1) throw new Error('No JSON returned');
-
-      const parsed = JSON.parse(content.substring(jsonStart, jsonEnd + 1));
+      const content = await callGroqAPI(
+        [
+          { role: 'system', content: 'You are a Nigerian UTME/JAMB score analyst. Return ONLY valid JSON.' },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true }
+      );
+      const parsed = safeParseAIJSON<PredictionResult>(content);
       setResult(parsed);
     } catch (err: any) {
       console.error('Score prediction failed:', err);

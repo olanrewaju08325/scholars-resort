@@ -80,7 +80,7 @@ const HUB_MODULES: HubModuleItem[] = [
   {
     id: 'jamb_novel',
     title: 'JAMB Novel Hub',
-    subtitle: 'Chapter summaries, character analysis & test questions for The Life Changer',
+    subtitle: 'Chapter summaries, character analysis & closed-book JAMB exam questions',
     category: 'revision',
     icon: BookMarked,
     badge: 'Official Novel',

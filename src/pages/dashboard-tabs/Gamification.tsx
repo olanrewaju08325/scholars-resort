@@ -206,7 +206,7 @@ export const Gamification = () => {
       key: 'novel_master',
       category: 'mastery',
       name: 'Novel Maestro',
-      description: 'Practiced questions from The Life Changer literature novel',
+      description: 'Practiced JAMB questions from official prescribed UTME novels & texts',
       icon: 'BookOpen',
       reward: '+100 XP'
     }

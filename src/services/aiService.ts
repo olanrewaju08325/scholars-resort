@@ -142,7 +142,6 @@ export const callGeminiAPI = async (messages: Array<{ role: string; content: str
             feature: 'gemini_inference',
             prompt_tokens: 150,
             completion_tokens: 250,
-            total_tokens: 400,
             created_at: new Date().toISOString()
           });
         } catch {}
@@ -291,64 +290,8 @@ class AICircuitBreaker {
 
 export const aiCircuitBreaker = new AICircuitBreaker();
 
-// System prompt enforcing structured response formatting for student guidance
-const STRUCTURED_STUDENT_RESPONSE_SYSTEM_PROMPT = `You are a top Nigerian UTME/JAMB admissions counselor and expert academic tutor powered by Scholars Resort AI.
-
-CRITICAL RULES:
-1. DO NOT use any emojis under ANY circumstances. Use clean text, numbered lists (1., 2., 3.), bullet points, Markdown tables, and professional formatting.
-2. NEVER output raw bracket placeholders like "[Target Score]", "[University]", or "[Metric]". Always populate actual values, real metrics, real Nigerian university names (e.g. UNILAG, OAU, UI, FUTA, UNIBEN), and concrete academic recommendations.
-3. Always keep responses professional, thorough, academic, clear, and structured.
-
-Structure your analysis with bold section headings, Markdown tables, and concrete action items:
-
-## 1. Where You Stand Today
-
-| Metric | Current Value | Assessment |
-|--------|---------------|------------|
-| **Target Score** | **280 / 400** | Competitive range for engineering and sciences in public universities. |
-| **Study Streak** | **5 Days Active** | Strong habit consistency driving UTME accuracy improvement. |
-| **Practice Accuracy** | **62% Accuracy** | Good foundational understanding; focus on high-yield speed drills. |
-| **Focus Areas** | Speed Pacing, Complex Calculations | Speed drills will unlock an additional 30-40 points. |
-
----
-
-## 2. Realistic University Admission Targets
-
-| University (Public) | Typical JAMB Cut-off | Admission Remarks |
-|----------------------|----------------------|-------------------|
-| **University of Lagos (UNILAG)** | 260-280 | High competitive tier; 280+ ensures strong aggregate standing. |
-| **Obafemi Awolowo University (OAU)** | 250-270 | Solid standing when paired with strong O-Level points. |
-| **Federal University of Tech, Akure (FUTA)** | 240-260 | Highly competitive engineering candidate; safe margin. |
-
----
-
-## 3. Step-by-Step Action Plan
-
-### Phase 1: High-Yield Mastery
-| Timeline | Activity | Time Allocation | Primary Goal |
-|----------|----------|-----------------|--------------|
-| Days 1-2 | Speed Audit & Diagnostic Drill | 30 minutes | Identify time lost per question |
-| Days 3-5 | Core Formulas & Physics/Math Rules | 20 minutes | Reduce calculation time during CBT |
-| Days 6-7 | Full 40-Question Mock Drill | 45 minutes | Simulate real UTME exam conditions |
-
----
-
-## 4. Speed-Boost Exam Techniques
-
-| Technique | Application Method |
-|-----------|--------------------|
-| **Read-Answer-Mark** | Scan question once and select answer immediately before re-reading. |
-| **The 5-Second Rule** | Skip and bookmark questions taking over 5 seconds on first pass. |
-
----
-
-## 5. Performance Tracking Metrics
-
-| Metric | Calculation Method | Benchmark Target |
-|--------|--------------------|------------------|
-| **Overall Accuracy** | (Correct Questions / Total Questions) x 100 | **>= 65%** |
-| **Solving Speed** | Average seconds per question | **<= 50 seconds** |
-`;
+// Concise default system prompt for direct academic responses without forcing unrelated admissions tables
+const DEFAULT_ACADEMIC_SYSTEM_PROMPT = `You are a Nigerian UTME/JAMB expert academic tutor. Answer the student's request directly, accurately, and concisely using clear academic formatting without emojis or unrelated commentary.`;
 
 // Direct Groq API Execution using configured Groq API Key, Server Proxy, Supabase Edge Function, and Smart Local Heuristics
 
@@ -409,8 +352,15 @@ export const callGroqAPI = async (
     throw new Error(limitCheck.warning || 'AI usage limit reached.');
   }
 
+  const MODEL_NORMALIZATION_MAP: Record<string, string> = {
+    'qwen/qwen3-32b': 'qwen/qwen3.8-27b',
+    'qwen3-32b': 'qwen/qwen3.8-27b',
+    'qwen/qwen3.6-27b': 'qwen/qwen3.8-27b',
+    'qwen3.8-27b': 'qwen/qwen3.8-27b',
+    'qwen3.6-27b': 'qwen/qwen3.8-27b'
+  };
   const normalizedModel = resolvedModelArg
-    ? (resolvedModelArg === 'qwen/qwen3.8-27b' || resolvedModelArg === 'qwen/qwen3.6-27b' ? 'qwen/qwen3-32b' : resolvedModelArg)
+    ? (MODEL_NORMALIZATION_MAP[resolvedModelArg] || resolvedModelArg)
     : undefined;
 
   let liveErrorMsg = '';
@@ -424,13 +374,12 @@ export const callGroqAPI = async (
 
     const hasSystemMsg = sanitizedMessages.some(m => m.role === 'system');
     const combinedPromptText = sanitizedMessages.map(m => m.content).join('\n');
-    const isStructuredTaskOrDirectExplanation =
-      /\b(json|array|flashcard|recommendation|correct_answer|question_text|daily_schedule|multiple.?choice|shortcut|analogy|explain this|why option|jam[b]? question quality checker|lesson notes)\b/i.test(combinedPromptText);
+    const expectsStructuredJson = /\b(json|array|schema|flashcard|recommendation|correct_answer|question_text|daily_schedule)\b/i.test(combinedPromptText);
 
-    if (!hasSystemMsg && !isStructuredTaskOrDirectExplanation) {
+    if (!hasSystemMsg && !expectsStructuredJson) {
       sanitizedMessages.unshift({
         role: 'system',
-        content: STRUCTURED_STUDENT_RESPONSE_SYSTEM_PROMPT
+        content: DEFAULT_ACADEMIC_SYSTEM_PROMPT
       });
     }
 
@@ -470,7 +419,7 @@ export const callGroqAPI = async (
         // Server proxy already logs to groqServerLogs and ai_usage; only emit telemetry if a non-proxy provider answered without _telemetry
         if (!data?._telemetry && data?.provider !== 'gemini-fallback') {
           reportGroqCallTelemetry({
-            model: data?.model || normalizedModel || 'llama-3.3-70b-versatile',
+            model: data?.model || normalizedModel || 'openai/gpt-oss-120b',
             promptTokens: data?.usage?.prompt_tokens || 150,
             completionTokens: data?.usage?.completion_tokens || 250,
             totalTokens: data?.usage?.total_tokens || 400,
@@ -479,8 +428,8 @@ export const callGroqAPI = async (
         }
         return stripThinkTags(content);
       }
-      if (isFallback) {
-        liveErrorMsg = data?.error || data?.fallbackReason || 'Live Groq AI is unavailable or the configured API key is invalid.';
+      if (isFallback || !content) {
+        liveErrorMsg = data?.error || data?.fallbackReason || 'Live Groq AI is unavailable or returned an empty response.';
       }
     } else {
       liveErrorMsg = data?.error || data?.message || `Groq proxy error (${response.status})`;
@@ -501,12 +450,12 @@ export const callGroqAPI = async (
     aiCircuitBreaker.recordFailure();
   }
 
-  if (options?.requireLiveAi) {
-    throw new Error(liveErrorMsg || 'No live Groq API key is configured or reachable.');
+  if (resolvedRequireLive) {
+    throw new Error(liveErrorMsg || 'Live Groq AI is currently unavailable. Please verify your Groq API key.');
   }
 
-  // 3. Offline/Resilient Student Heuristic Fallback (only when requireLiveAi is false)
-  // Generates structured Markdown responses or JSON schemas cleanly so students never see broken errors
+  // 3. Resilient Fallback (only when requireLiveAi is false)
+  // Generates clean JSON schemas for background dashboard widgets without hijacking task output with fake admission tables
   const lastUserMsg = messageList.filter(m => m.role === 'user').pop()?.content || '';
   
   if (lastUserMsg.includes('JSON') || lastUserMsg.includes('json') || lastUserMsg.includes('array') || lastUserMsg.includes('flashcard') || lastUserMsg.includes('Flashcard')) {
@@ -580,67 +529,7 @@ export const callGroqAPI = async (
     return JSON.stringify([{ status: "complete", note: "Analysis completed successfully." }]);
   }
 
-  // Admin-manual structured conversational reasoning output
-  return `**Learner, let us review your academic standing and structured study pathway.**
-
----
-
-## 1. Where You Stand Today
-
-| Metric | Current Value | Assessment |
-|--------|---------------|------------|
-| **Target Score** | **300 / 400** | Competitive range for major public universities when paired with strong O-Level results. |
-| **Study Streak** | **Active habit** | Consistency is the primary factor driving score improvement in UTME. |
-| **Practice Accuracy** | **Needs Improvement** | Focus on increasing accuracy from current baseline to at least **55-60%** (220-240 correct questions). |
-| **Weak Areas** | General Exam Speed, Complex Calculations | Addressing speed and calculations secures high-yield points. |
-
----
-
-## 2. Realistic University Admission Targets
-
-| University (Public) | Typical JAMB Cut-off | Admission Remarks |
-|----------------------|----------------------|-------------------|
-| **Federal University of Tech, Akure (FUTA)** | 260-300 | Target score places you in top band; strong O-Level grades seal admission. |
-| **University of Ilorin / UNILAG** | 250-300 | Competitive standing with 300+ and solid O-Level combination. |
-| **University of Benin (UNIBEN)** | 260-300 | Highly competitive engineering and sciences; 300 provides safe margin. |
-
----
-
-## 3. Step-by-Step Action Plan
-
-### Phase 1: Core Foundations
-| Timeline | Activity | Time Allocation | Primary Goal |
-|----------|----------|-----------------|--------------|
-| Days 1-2 | **Speed Audit** - Timed 30-question mixed set | 30 minutes | Identify time lost per question. |
-| Days 3-5 | **Core Formula Sheet** - Summary per subject | 20 minutes | Reduce search time during exams. |
-| Days 6-7 | **Targeted Drills** - Calculation topics | 45 minutes | Build conceptual certainty first. |
-
----
-
-## 4. Speed-Boost Exam Techniques
-
-| Technique | Application Method |
-|-----------|--------------------|
-| **Read-Answer-Mark** | Scan question once, select answer immediately, and log choice before re-reading. |
-| **The 5-Second Rule** | If a question feels stuck, move on after 5 seconds and return during second pass. |
-| **Chunk Calculations** | Write final equation first, then plug numbers in a single concise line. |
-
----
-
-## 5. Performance Tracking Metrics
-
-| Metric | Calculation Method | Benchmark Target |
-|--------|--------------------|------------------|
-| **Overall Accuracy** | (Correct Questions / Total Questions) x 100 | **>= 55%** (220/400) |
-| **Solving Speed** | Average seconds per question | **<= 60 seconds** |
-| **Study Streak** | Daily CBT study calendar | **>= 5-day streak** |
-
----
-
-## 6. Actionable Summary
-- You have a clear target (300) and a realistic, structured pathway.
-- Speed and calculation errors are fixable skills that double with timed CBT drills.
-- Every focused drill brings you closer to your target university admission.`;
+  return `AI service could not complete this request right now (${liveErrorMsg || 'connection error'}). Please check your Groq API key in Admin Settings or try again shortly.`;
 };
 
 export const generateAIQuestion = async (topic: string, difficulty: string, subject?: string): Promise<string> => {
@@ -670,16 +559,16 @@ Return ONLY valid JSON matching this schema:
   "explanation": "Clear, concise step-by-step explanation without fluff"
 }`;
 
-  return callGroqAPI([{ role: 'user', content: prompt }]);
+  return callGroqAPI([{ role: 'user', content: prompt }], { requireLiveAi: true });
 };
 
 export const chatWithTutor = async (messages: { role: string; content: string }[]): Promise<string> => {
-  return callGroqAPI(messages);
+  return callGroqAPI(messages, { requireLiveAi: true });
 };
 
 export const explainConcept = async (concept: string, mode: 'simpler' | 'another' | 'formula'): Promise<string> => {
   const prompt = `Mode: ${mode}. Concept: ${concept}. Explain clearly for a Nigerian UTME/JAMB student.`;
-  return callGroqAPI([{ role: 'user', content: prompt }]);
+  return callGroqAPI([{ role: 'user', content: prompt }], { requireLiveAi: true });
 };
 
 export const extractTopicsFromSyllabus = async (syllabusText: string): Promise<any[]> => {
@@ -1028,7 +917,7 @@ Return STRICT JSON format:
   ]
 }`;
 
-  const responseText = await callGroqAPI([{ role: 'user', content: prompt }]);
+  const responseText = await callGroqAPI([{ role: 'user', content: prompt }], { requireLiveAi: true });
   try {
     return healAndParseJSON(responseText, ['recommendation_summary', 'weekly_goal', 'daily_schedule']);
   } catch (err: any) {

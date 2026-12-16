@@ -449,7 +449,13 @@ Return STRICT JSON format:
   "xp_reward": 1500
 }`;
       
-      const responseText = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const responseText = await callGroqAPI(
+        [
+          { role: 'system', content: 'You are an academic tournament designer. Return ONLY valid JSON.' },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true }
+      );
       let cleanText = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
       const firstBrace = cleanText.indexOf('{');
       const lastBrace = cleanText.lastIndexOf('}');

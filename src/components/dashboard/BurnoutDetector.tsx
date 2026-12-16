@@ -55,14 +55,20 @@ ${userData}
 
 Provide a short, empathetic assessment (max 3 sentences) specifying their burnout risk (Low Risk, Moderate Risk, or High Risk) and 1 practical recommendation (e.g. sleep, pomodoro breaks, hydration).`;
 
-      const content = await callGroqAPI([{ role: 'user', content: prompt }]);
+      const content = await callGroqAPI(
+        [
+          { role: 'system', content: 'You are a concise, empathetic academic wellness advisor for JAMB students. Reply in 2-3 plain sentences without emojis.' },
+          { role: 'user', content: prompt }
+        ],
+        { requireLiveAi: true }
+      );
 
       setAnalysis({
         content: content || 'Unable to analyse at this time.',
         timestamp: new Date()
       });
     } catch (err: any) {
-      toast.error('AI analysis failed. Please try again.');
+      toast.error(err?.message || 'AI analysis failed. Please try again.');
       console.error('Burnout analysis error:', err);
     }
     setLoading(false);
