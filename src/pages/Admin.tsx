@@ -4,7 +4,7 @@ import { useAuth } from '@/context/AuthContext';
 import { 
   LayoutDashboard, Users, BookOpen, FileQuestion, CreditCard, 
   Settings, Activity, ShieldAlert, LogOut, ChevronLeft, ChevronRight, 
-  Search, Bell, Plus, MessageSquare, Menu, Sparkles, Trophy, Star,
+  Search, Bell, Plus, MessageSquare, Menu, X, Sparkles, Trophy, Star,
   BarChart, List, Shield, DatabaseBackup, Megaphone, Mail, DollarSign, Gift, Calendar, Network, Globe, Brain, Swords, Key, Trash2, ShieldCheck, AlertTriangle, Video, FileText, RefreshCw
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -358,18 +358,18 @@ export default function Admin() {
       </aside>
 
       {/* Mobile Header */}
-      <div className="md:hidden flex items-center justify-between h-16 px-4 border-b border-border bg-card">
+      <div className="md:hidden sticky top-0 z-40 flex items-center justify-between h-16 px-4 border-b border-border bg-card">
         <span className="font-display font-bold text-lg text-primary flex items-center gap-2">
           <ShieldAlert className="w-5 h-5" /> Admin OS
         </span>
         <Button variant="ghost" size="icon" aria-label="Toggle mobile menu" onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}>
-          <Menu className="w-6 h-6" />
+          {isMobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
         </Button>
       </div>
 
       {/* Mobile Menu Dropdown */}
       {isMobileMenuOpen && (
-        <div className="md:hidden absolute top-16 left-0 w-full h-[calc(100vh-4rem)] bg-background z-50 overflow-y-auto border-b border-border">
+        <div className="md:hidden fixed top-16 inset-x-0 bottom-0 bg-background z-50 overflow-y-auto border-t border-border pb-safe">
           <nav className="p-4 space-y-4">
             {navGroups.map((grp) => (
               <div key={grp.group} className="space-y-1.5">

@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Download, Smartphone, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export const MobileInstallPrompt: React.FC = () => {
+  const location = useLocation();
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showPrompt, setShowPrompt] = useState(false);
 
@@ -30,10 +32,19 @@ export const MobileInstallPrompt: React.FC = () => {
     setDeferredPrompt(null);
   };
 
-  if (!showPrompt) return null;
+  const isImmersiveOrAdminRoute =
+    location.pathname.startsWith('/practice/session') ||
+    location.pathname.startsWith('/exam') ||
+    location.pathname.startsWith('/cbt/') ||
+    location.pathname.startsWith('/offline-cbt') ||
+    location.pathname.startsWith('/offline-engine') ||
+    location.pathname.includes('scholarresortadmin') ||
+    (location.pathname.startsWith('/tournaments/') && location.pathname !== '/tournaments');
+
+  if (!showPrompt || isImmersiveOrAdminRoute) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 z-50 sm:left-auto sm:right-4 sm:max-w-md p-4 rounded-xl bg-primary text-primary-foreground shadow-xl border border-primary-foreground/20 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-5">
+    <div className="fixed bottom-16 md:bottom-4 left-3 right-3 z-30 sm:left-auto sm:right-4 sm:max-w-md p-4 rounded-xl bg-primary text-primary-foreground shadow-xl border border-primary-foreground/20 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-5">
       <div className="flex items-center gap-3">
         <div className="p-2 rounded-lg bg-white/10">
           <Smartphone className="w-5 h-5 text-white" />

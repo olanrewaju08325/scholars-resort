@@ -128,7 +128,7 @@ export const fetchGroqTelemetry = async (groqApiKey?: string): Promise<GroqTelem
         fallbackData.logs = dbLogs.slice(0, 15).map((l, i) => ({
           id: `log_${i}_${Date.now()}`,
           timestamp: new Date(l.created_at || Date.now()).toLocaleTimeString(),
-          model: 'llama-3.3-70b-versatile',
+          model: 'openai/gpt-oss-120b',
           promptTokens: l.prompt_tokens || 0,
           completionTokens: l.completion_tokens || 0,
           totalTokens: (l.prompt_tokens || 0) + (l.completion_tokens || 0),

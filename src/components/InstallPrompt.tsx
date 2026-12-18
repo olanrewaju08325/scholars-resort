@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { motion, AnimatePresence } from 'framer-motion';
 import { usePWAInstall } from '@/hooks/usePWAInstall';
 
 export const InstallPrompt = () => {
+  const location = useLocation();
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const [hasDwelt, setHasDwelt] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
@@ -34,7 +36,16 @@ export const InstallPrompt = () => {
     };
   }, [isInstalled, dismissed]);
 
-  const showPrompt = !isInstalled && !dismissed && isInstallable && hasDwelt && hasInteracted;
+  const isImmersiveOrAdminRoute =
+    location.pathname.startsWith('/practice/session') ||
+    location.pathname.startsWith('/exam') ||
+    location.pathname.startsWith('/cbt/') ||
+    location.pathname.startsWith('/offline-cbt') ||
+    location.pathname.startsWith('/offline-engine') ||
+    location.pathname.includes('scholarresortadmin') ||
+    (location.pathname.startsWith('/tournaments/') && location.pathname !== '/tournaments');
+
+  const showPrompt = !isImmersiveOrAdminRoute && !isInstalled && !dismissed && isInstallable && hasDwelt && hasInteracted;
 
   const handleInstall = async () => {
     const accepted = await install();
@@ -59,7 +70,7 @@ export const InstallPrompt = () => {
           exit={{ opacity: 0, y: 24 }}
           role="region"
           aria-label="Install Scholars CBT app"
-          className="fixed bottom-20 md:bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 bg-card border border-border shadow-xl rounded-2xl p-4 z-40 flex items-center justify-between gap-3"
+          className="fixed bottom-16 md:bottom-4 left-3 right-3 md:left-auto md:right-4 md:w-96 bg-card border border-border shadow-xl rounded-2xl p-4 z-30 flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
             <img

@@ -26,6 +26,7 @@ export const AppLayout = () => {
   const { profile, user } = useAuth();
   const location = useLocation();
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [offlineNoticeDismissed, setOfflineNoticeDismissed] = useState(false);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showRewardsModal, setShowRewardsModal] = useState(false);
@@ -61,8 +62,8 @@ export const AppLayout = () => {
   }, [drawerOpen]);
 
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
+    const handleOnline = () => { setIsOffline(false); setOfflineNoticeDismissed(false); };
+    const handleOffline = () => { setIsOffline(true); setOfflineNoticeDismissed(false); };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -553,9 +554,20 @@ export const AppLayout = () => {
       {/* Main Content Area                                                         */}
       {/* ========================================================================= */}
       <main id="main-content" className="flex-1 w-full max-w-[1440px] mx-auto overflow-y-auto relative pb-20 md:pb-6">
-        {isOffline && (
-          <div className="w-full bg-destructive text-destructive-foreground text-center py-2 text-xs sm:text-sm font-medium flex items-center justify-center gap-2 z-30">
-            <WifiOff className="w-4 h-4" aria-hidden="true" /> Offline Mode — Downloaded packs and cached questions remain ready.
+        {isOffline && !offlineNoticeDismissed && (
+          <div className="w-full bg-destructive text-destructive-foreground px-3 py-2 text-xs sm:text-sm font-medium flex items-center justify-between gap-2 z-20">
+            <div className="flex items-center justify-center gap-2 flex-1 min-w-0">
+              <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">Offline Mode — Downloaded packs and cached questions remain ready.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOfflineNoticeDismissed(true)}
+              aria-label="Dismiss offline banner"
+              className="p-1 rounded-md hover:bg-black/15 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 

@@ -1209,7 +1209,7 @@ async function resolveServerGroqConfig(req?: express.Request): Promise<{
   source: string;
 }> {
   const headerKey = (req?.headers['x-groq-key'] || req?.headers['x-groq-api-key']) as string | undefined;
-  let defaultModel = 'llama-3.3-70b-versatile';
+  let defaultModel = 'openai/gpt-oss-120b';
   let resolvedKey = '';
   let source = 'none';
 
@@ -3071,6 +3071,8 @@ app.get('/api/groq-telemetry', async (req, res) => {
     const isQuotaStale = !latestGroqQuotaHeader.lastUpdated || (Date.now() - new Date(latestGroqQuotaHeader.lastUpdated).getTime() > 120000);
     if ((!latestGroqQuotaHeader.remainingTokens || isQuotaStale) && groqKey && groqKey.trim().length > 10) {
       try {
+        const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+        const probeModel = orderCandidateGroqModels([serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels)[0] || 'openai/gpt-oss-20b';
         const probeRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -3078,7 +3080,7 @@ app.get('/api/groq-telemetry', async (req, res) => {
             'Authorization': `Bearer ${groqKey.trim()}`
           },
           body: JSON.stringify({
-            model: serverGroqConf.defaultModel || 'llama-3.1-8b-instant',
+            model: probeModel,
             messages: [{ role: 'user', content: '1' }],
             max_tokens: 1
           }),
@@ -3833,7 +3835,7 @@ app.get('/api/admin/system-configs', verifyAdminToken, async (req, res) => {
     const configs: any = {
       groq: {
         apiKey: process.env.GROQ_API_KEY || process.env.VITE_GROQ_API_KEY || '',
-        defaultModel: 'llama-3.3-70b-versatile',
+        defaultModel: 'openai/gpt-oss-120b',
         monthlyTokenLimit: 5000000
       },
       smtp: {
@@ -4011,7 +4013,7 @@ const DEFAULT_AI_MOCK_CONFIG = {
     hard: 30
   },
   aiProvider: 'groq',
-  aiModel: 'llama-3.3-70b-versatile',
+  aiModel: 'openai/gpt-oss-120b',
   temperature: 0.3,
   enableWeaknessTargeting: true,
   enableWeaknessWeighting: true,
@@ -7136,7 +7138,10 @@ app.post('/api/admin/cleanup/execute', verifyAdminToken, async (req, res) => {
 });
 
 // ─── Unified System Settings, Syllabuses, Challenges, Announcements & Prizes API ───
-const SYSTEM_STORE_FILE = path.join(process.cwd(), 'data', 'system_store.json');
+const IS_SERVERLESS_RUNTIME = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const SYSTEM_STORE_FILE = IS_SERVERLESS_RUNTIME
+  ? path.join('/tmp', 'scholars_system_store.json')
+  : path.join(process.cwd(), 'data', 'system_store.json');
 
 function loadSystemStore(): Record<string, any> {
   try {
@@ -10188,32 +10193,40 @@ Return ONLY a STRICT JSON array of objects with NO markdown formatting outside t
           { role: 'user', content: `Transcribe and extract questions from document: '${fileName}'\n\nContent:\n${promptText}` }
         ];
 
-        const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${groqKey}`
-          },
-          body: JSON.stringify({
-            model: serverGroqConf.defaultModel || 'llama-3.3-70b-versatile',
-            messages: groqMessages,
-            temperature: 0.1
-          })
-        });
-
-        if (groqRes.ok) {
-          const groqData = await groqRes.json();
-          const content = groqData.choices?.[0]?.message?.content || '';
-          const cleanedText = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const activeKeyModels = await getActiveGroqModelsForKey(groqKey);
+        const ocrModels = orderCandidateGroqModels([serverGroqConf.defaultModel, ...GROQ_RELIABLE_MODELS], activeKeyModels);
+        for (const m of ocrModels) {
           try {
-            const parsed = JSON.parse(cleanedText);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              extractedQuestions = parsed;
-              processingProvider = `groq-${serverGroqConf.defaultModel || 'llama-3.3-70b-versatile'}`;
+            const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${groqKey.trim()}`
+              },
+              body: JSON.stringify({
+                model: m,
+                messages: groqMessages,
+                temperature: 0.1,
+                max_tokens: getSafeMaxTokensForGroqModel(m, 3072)
+              })
+            });
+
+            if (groqRes.ok) {
+              const groqData = await groqRes.json();
+              const content = groqData.choices?.[0]?.message?.content || '';
+              const cleanedText = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+              try {
+                const parsed = JSON.parse(cleanedText);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  extractedQuestions = parsed;
+                  processingProvider = `groq-${m}`;
+                  break;
+                }
+              } catch (pErr) {
+                console.warn('Groq OCR JSON parse warning:', pErr);
+              }
             }
-          } catch (pErr) {
-            console.warn('Groq OCR JSON parse warning:', pErr);
-          }
+          } catch (_) {}
         }
       } catch (groqErr) {
         console.warn('Groq OCR fallback error:', groqErr);

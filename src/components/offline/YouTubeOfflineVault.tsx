@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Wifi, WifiOff, HardDrive, RefreshCw, CheckCircle2, ArrowRight, ShieldCheck } from 'lucide-react';
+import { Wifi, WifiOff, HardDrive, RefreshCw, CheckCircle2, ShieldCheck, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { processSyncQueue, getPendingQueueCount } from '@/lib/syncQueue';
@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 export const YouTubeOfflineVault: React.FC = () => {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [wasOffline, setWasOffline] = useState(false);
+  const [isDismissed, setIsDismissed] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const navigate = useNavigate();
@@ -24,10 +25,12 @@ export const YouTubeOfflineVault: React.FC = () => {
     const handleOffline = () => {
       setIsOffline(true);
       setWasOffline(true);
+      setIsDismissed(false);
     };
 
     const handleOnline = () => {
       setIsOffline(false);
+      setIsDismissed(false);
       checkQueue();
     };
 
@@ -58,11 +61,21 @@ export const YouTubeOfflineVault: React.FC = () => {
   };
 
   const isAlreadyOnDownloads = location.pathname.startsWith('/offline-packs');
+  const isImmersiveRoute =
+    location.pathname.startsWith('/practice/session') ||
+    location.pathname.startsWith('/exam') ||
+    location.pathname.startsWith('/cbt/') ||
+    location.pathname.startsWith('/offline-cbt') ||
+    location.pathname.startsWith('/offline-engine');
+
+  if (isDismissed || isImmersiveRoute) {
+    return null;
+  }
 
   // Case 1: Currently Offline (YouTube Style Offline Vault Notification)
   if (isOffline) {
     return (
-      <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 animate-slideUp">
+      <div className="fixed bottom-16 md:bottom-5 left-3 right-3 sm:left-auto sm:right-6 sm:w-96 z-30 animate-slideUp">
         <div className="bg-slate-900/95 border border-amber-500/40 text-slate-100 rounded-2xl p-4 shadow-2xl backdrop-blur-md flex flex-col gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
@@ -76,17 +89,28 @@ export const YouTubeOfflineVault: React.FC = () => {
                 No internet connection detected
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setIsDismissed(true)}
+              aria-label="Dismiss offline banner"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Just like YouTube, your downloaded past questions, offline mock station, and saved notes remain 100% accessible with full security.
+            Your downloaded past questions, offline mock station, and saved notes remain 100% accessible.
           </p>
 
           {!isAlreadyOnDownloads && (
             <Button
               type="button"
               size="sm"
-              onClick={() => navigate('/offline-packs')}
+              onClick={() => {
+                setIsDismissed(true);
+                navigate('/offline-packs');
+              }}
               className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs h-9 rounded-xl shadow-md gap-1.5 w-full"
             >
               <HardDrive className="w-4 h-4" /> Go to Offline Downloads Vault
@@ -100,7 +124,7 @@ export const YouTubeOfflineVault: React.FC = () => {
   // Case 2: Just Came Back Online (YouTube Style "Back Online - Click to Refresh & Sync")
   if (wasOffline || pendingCount > 0) {
     return (
-      <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 animate-slideUp">
+      <div className="fixed bottom-16 md:bottom-5 left-3 right-3 sm:left-auto sm:right-6 sm:w-96 z-30 animate-slideUp">
         <div className="bg-slate-900/95 border border-emerald-500/40 text-slate-100 rounded-2xl p-4 shadow-2xl backdrop-blur-md flex flex-col gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">

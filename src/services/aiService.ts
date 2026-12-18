@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { errorTracker } from '../lib/diagnosticsTracker';
 import { reportGroqCallTelemetry } from './groqTelemetryService';
+import { getApiUrl } from '../lib/apiAuth';
 
 /**
  * Robust AI JSON Parser & Sanitizer
@@ -403,7 +404,7 @@ export const callGroqAPI = async (
       }
     } catch {}
 
-    const response = await fetch('/api/groq-chat', {
+    const response = await fetch(getApiUrl('/api/groq-chat'), {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(payloadBody)

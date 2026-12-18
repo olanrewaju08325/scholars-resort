@@ -243,11 +243,16 @@ RESPONSE RULES:
     handleSend(`[Student Study Material Attached]: "${noteText.substring(0, 500)}...". Please summarize this material and test me on 2 key questions from it!`);
   };
 
-  // Hide floating Smart Tutor entirely in active practice sessions and CBT exams so it never overlaps navigation buttons
+  // Hide floating Smart Tutor entirely in active practice sessions, offline CBT, drill, results, and admin views
   const isPracticeOrExam = 
     location.pathname.startsWith('/practice/session') ||
     location.pathname.startsWith('/exam') ||
     location.pathname.startsWith('/cbt/') ||
+    location.pathname.startsWith('/offline-cbt') ||
+    location.pathname.startsWith('/offline-engine') ||
+    location.pathname.startsWith('/weakness/drill') ||
+    location.pathname.startsWith('/results') ||
+    location.pathname.includes('scholarresortadmin') ||
     (location.pathname.startsWith('/tournaments/') && location.pathname !== '/tournaments');
 
   if (isPracticeOrExam) {
@@ -255,7 +260,7 @@ RESPONSE RULES:
   }
 
   return (
-    <div className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-[90]">
+    <div className={`fixed bottom-16 right-3 md:bottom-6 md:right-6 ${isOpen ? 'z-40' : 'z-30'}`}>
       {!isOpen && (
         <Button 
           onClick={() => {
@@ -265,7 +270,7 @@ RESPONSE RULES:
             }
             setIsOpen(true);
           }} 
-          className={`h-12 px-4 rounded-full shadow-2xl transition-all flex items-center gap-2 border ${
+          className={`h-11 px-3.5 sm:h-12 sm:px-4 rounded-full shadow-2xl transition-all flex items-center gap-2 border ${
             isExamLocked 
               ? 'bg-rose-900/90 border-rose-500/50 text-rose-200 cursor-not-allowed opacity-90' 
               : 'shadow-purple-500/30 bg-purple-600 hover:bg-purple-700 text-white border-purple-400/40'
@@ -288,7 +293,7 @@ RESPONSE RULES:
       )}
 
       {isOpen && (
-        <Card className="w-80 sm:w-96 h-[560px] flex flex-col shadow-2xl border-purple-500/30 bg-background">
+        <Card className="w-[calc(100vw-1.5rem)] sm:w-96 h-[min(540px,calc(100dvh-6.5rem))] flex flex-col shadow-2xl border-purple-500/30 bg-background">
           <CardHeader className={`${isExamLocked ? 'bg-rose-900' : 'bg-purple-600'} text-white rounded-t-lg flex flex-row items-center justify-between py-3 px-4 shrink-0`}>
             <CardTitle className="text-sm font-bold flex items-center gap-2">
               {isExamLocked ? <Lock className="h-5 w-5 text-rose-300" /> : <Bot className="h-5 w-5" />} 

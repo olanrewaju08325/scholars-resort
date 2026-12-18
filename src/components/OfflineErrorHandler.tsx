@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { WifiOff, RefreshCw, CloudUpload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -8,12 +9,21 @@ import { processSyncQueue, getPendingQueueCount } from '@/lib/syncQueue';
 import { toast } from 'sonner';
 
 export const OfflineErrorHandler: React.FC = () => {
+  const location = useLocation();
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [failedLogsCount, setFailedLogsCount] = useState(0);
   const [pendingOpsCount, setPendingOpsCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [showBanner, setShowBanner] = useState(false);
   const [isDismissed, setIsDismissed] = useState(false);
+
+  const isImmersiveStudyRoute =
+    location.pathname.startsWith('/practice/session') ||
+    location.pathname.startsWith('/exam') ||
+    location.pathname.startsWith('/cbt/') ||
+    location.pathname.startsWith('/offline-cbt') ||
+    location.pathname.startsWith('/offline-engine') ||
+    (location.pathname.startsWith('/tournaments/') && location.pathname !== '/tournaments');
 
   const checkCounts = async () => {
     const logsCount = await getFailedNetworkLogsCount();
@@ -89,7 +99,7 @@ export const OfflineErrorHandler: React.FC = () => {
     }
   };
 
-  if (!showBanner || isDismissed) return null;
+  if (!showBanner || isDismissed || isImmersiveStudyRoute) return null;
 
   return (
     <AnimatePresence>
@@ -97,11 +107,11 @@ export const OfflineErrorHandler: React.FC = () => {
         initial={{ y: 50, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 50, opacity: 0 }}
-        className="fixed bottom-4 left-4 md:left-6 z-[70] max-w-sm w-[calc(100vw-2rem)] sm:w-88 pointer-events-auto"
+        className="fixed bottom-16 md:bottom-5 left-3 right-3 sm:right-auto md:left-6 z-30 max-w-sm sm:w-88 pointer-events-auto"
       >
         <div className={`p-3.5 rounded-2xl border shadow-xl backdrop-blur-md transition-all flex flex-col gap-2.5 ${
           isOffline 
-            ? 'bg-amber-950/90 text-amber-100 border-amber-500/50' 
+            ? 'bg-amber-950/95 text-amber-100 border-amber-500/50' 
             : 'bg-card/95 text-card-foreground border-emerald-500/50'
         }`}>
           <div className="flex items-start justify-between gap-2">
@@ -129,11 +139,13 @@ export const OfflineErrorHandler: React.FC = () => {
             </div>
 
             <button 
+              type="button"
               onClick={() => setIsDismissed(true)} 
-              className="p-1 rounded-lg hover:bg-muted/40 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-muted/40 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+              aria-label="Dismiss offline sync banner"
               title="Dismiss banner"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 

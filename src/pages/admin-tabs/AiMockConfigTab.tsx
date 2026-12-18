@@ -30,7 +30,7 @@ export const AiMockConfigTab: React.FC = () => {
 
   // Model & provider settings
   const [aiProvider, setAiProvider] = useState<'groq' | 'gemini'>('groq');
-  const [aiModel, setAiModel] = useState('llama-3.3-70b-versatile');
+  const [aiModel, setAiModel] = useState('openai/gpt-oss-120b');
   const [temperature, setTemperature] = useState(0.3);
 
   // Behavioral & guardrails
@@ -331,7 +331,7 @@ export const AiMockConfigTab: React.FC = () => {
                   value={aiModel}
                   onChange={e => setAiModel(e.target.value)}
                   className="text-xs h-9 mt-1 font-mono"
-                  placeholder="e.g. llama-3.3-70b-versatile"
+                  placeholder="e.g. openai/gpt-oss-120b"
                 />
               </div>
 
